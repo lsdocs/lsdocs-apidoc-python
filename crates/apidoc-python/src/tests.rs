@@ -6,7 +6,7 @@ use lsdocs_apidoc::{Item, ItemKind, Visibility};
 use lsdocs_apidoc_plugin::Language;
 use lsdocs_plugin_sdk::doctree::{Node, plain_text};
 use lsdocs_plugin_sdk::protocol::{InitializeParams, ProjectInfo};
-use lsdocs_plugin_sdk::testing::{context_with_parsers, run_transform_in};
+use lsdocs_plugin_sdk::testing::{context_with_parsers, run_hooks_in};
 use serde_json::json;
 
 use super::{Python, plugin, signature};
@@ -274,7 +274,7 @@ async fn documents_a_package_with_references() {
         },
         json!({"paths": ["src/shapes"]}),
     );
-    let declared = plugin.capabilities_for(&init).syntax;
+    let declared = declared_syntax(&plugin, &init);
     let (guide, diagnostics) = lsdocs_parser_rst::parse("guide.rst", page, None, &declared);
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     let ctx = context_with_parsers(
@@ -285,7 +285,7 @@ async fn documents_a_package_with_references() {
             lsdocs_parser_markdown::myst::plugin(),
         ],
     );
-    let out = run_transform_in(&plugin, &ctx, vec![guide]).await.unwrap();
+    let out = run_hooks_in(&plugin, &ctx, vec![guide]).await.unwrap();
     let _ = std::fs::remove_dir_all(&dir);
     for (doc, diagnostics) in &out {
         assert!(diagnostics.is_empty(), "{}: {diagnostics:?}", doc.source);
@@ -363,4 +363,18 @@ fn hand_written_signatures() {
         missing.diagnostics[0].message,
         "no such file or directory: nope"
     );
+}
+
+/// The directives and roles `plugin` defines for `init`, as the parsers
+/// take them.
+fn declared_syntax(
+    plugin: &lsdocs_plugin_sdk::Plugin,
+    init: &lsdocs_plugin_sdk::Setup,
+) -> lsdocs_plugin_sdk::protocol::Syntax {
+    let defines = serde_json::to_value(plugin.capabilities_for(init).defines).unwrap();
+    serde_json::from_value(json!({
+        "directives": defines["directives"],
+        "roles": defines["roles"],
+    }))
+    .unwrap()
 }
