@@ -164,7 +164,7 @@ fn module_file(
     };
     let body = &parsed.syntax().body;
     let mut item = Item::new(kind, path.clone());
-    item.docs = docstring(body);
+    cx.set_docs(&mut item, doc_of(body.first()));
     item.location = Some(Location {
         file: shown.to_owned(),
         line: None,
@@ -188,12 +188,65 @@ fn line_of(source: &str, range: TextRange) -> u32 {
     u32::try_from(line).unwrap_or(u32::MAX)
 }
 
-/// A body's docstring: a string literal as its first statement.
-fn docstring(body: &[Stmt]) -> Option<String> {
-    match body.first()? {
-        Stmt::Expr(e) => string(&e.value),
+/// A docstring: a string literal statement.
+fn doc_of(stmt: Option<&Stmt>) -> Option<&Expr> {
+    match stmt? {
+        Stmt::Expr(e) if matches!(&*e.value, Expr::StringLiteral(_)) => Some(&e.value),
         _ => None,
     }
+}
+
+/// Where each line of docstring `value` starts in `source`, for a single
+/// literal whose lines are the source's own (no escapes, no implicit
+/// concatenation); empty otherwise, as the text isn't the source's.
+fn lines_of(source: &str, expr: &Expr, value: &str) -> Vec<u32> {
+    let Expr::StringLiteral(s) = expr else {
+        return Vec::new();
+    };
+    let mut parts = s.value.iter();
+    let (Some(part), None) = (parts.next(), parts.next()) else {
+        return Vec::new();
+    };
+    let (start, end) = (
+        usize::from(part.range().start()),
+        usize::from(part.range().end()),
+    );
+    let Some(text) = source.get(start..end) else {
+        return Vec::new();
+    };
+    let unprefixed = text.trim_start_matches(|c: char| c.is_ascii_alphabetic());
+    let quote = if unprefixed.starts_with("\"\"\"") || unprefixed.starts_with("'''") {
+        3
+    } else {
+        1
+    };
+    let open = text.len() - unprefixed.len() + quote;
+    let Some(content) = text.get(open..text.len().saturating_sub(quote)) else {
+        return Vec::new();
+    };
+    let mut at = start + open;
+    let mut out = Vec::new();
+    let mut source_lines = content.split('\n');
+    for line in value.split('\n') {
+        let Some(original) = source_lines.next() else {
+            return Vec::new();
+        };
+        let trim = |l: &str| l.strip_suffix('\r').unwrap_or(l).to_owned();
+        let Ok(offset) = u32::try_from(at) else {
+            return Vec::new();
+        };
+        if trim(original) != trim(line) {
+            return Vec::new();
+        }
+        out.push(offset);
+        at += original.len() + 1;
+    }
+    if source_lines.next().is_some() {
+        return Vec::new();
+    }
+    // `str::lines` drops a final empty line: so does the map.
+    out.truncate(value.lines().count());
+    out
 }
 
 fn string(expr: &Expr) -> Option<String> {
@@ -271,6 +324,15 @@ impl Cx<'_> {
         }
     }
 
+    /// Sets `item`'s docs to docstring `doc`, with where its lines are.
+    fn set_docs(&self, item: &mut Item, doc: Option<&Expr>) {
+        item.docs = doc.and_then(string);
+        item.docs_lines = match (doc, &item.docs) {
+            (Some(doc), Some(text)) => lines_of(self.source, doc, text),
+            _ => Vec::new(),
+        };
+    }
+
     fn location(&self, node: &impl Ranged) -> Option<Location> {
         Some(Location {
             file: self.file.to_owned(),
@@ -284,10 +346,7 @@ impl Cx<'_> {
         for (i, stmt) in body.iter().enumerate() {
             // A string right after an assignment documents it (Sphinx's
             // attribute docstrings).
-            let next_doc = body.get(i + 1).and_then(|s| match s {
-                Stmt::Expr(e) => string(&e.value),
-                _ => None,
-            });
+            let next_doc = doc_of(body.get(i + 1));
             let made = match stmt {
                 Stmt::FunctionDef(f) => Some(self.function(f, path, scope)),
                 Stmt::ClassDef(c) => Some(self.class(c, path)),
@@ -306,7 +365,7 @@ impl Cx<'_> {
                             item.ty = Some(ty);
                             item.value = a.value.as_ref().map(|v| self.short(&**v));
                         }
-                        item.docs = next_doc;
+                        self.set_docs(&mut item, next_doc);
                         Some(item)
                     }
                     _ => None,
@@ -320,7 +379,7 @@ impl Cx<'_> {
                             stmt,
                         );
                         item.value = Some(self.short(&*a.value));
-                        item.docs = next_doc;
+                        self.set_docs(&mut item, next_doc);
                         Some(item)
                     }
                     _ => None,
@@ -336,7 +395,7 @@ impl Cx<'_> {
                                 ..Signature::default()
                             });
                         }
-                        item.docs = next_doc;
+                        self.set_docs(&mut item, next_doc);
                         Some(item)
                     }
                     _ => None,
@@ -390,7 +449,7 @@ impl Cx<'_> {
             ItemKind::Function
         };
         let mut item = self.named(kind.clone(), path, f.name.as_str(), f);
-        item.docs = docstring(&f.body);
+        self.set_docs(&mut item, doc_of(f.body.first()));
         if kind == ItemKind::Property {
             item.ty = f.returns.as_ref().map(|r| self.text(&**r));
             return item;
@@ -482,7 +541,7 @@ impl Cx<'_> {
             ItemKind::Class
         };
         let mut item = self.named(kind, path, c.name.as_str(), c);
-        item.docs = docstring(&c.body);
+        self.set_docs(&mut item, doc_of(c.body.first()));
         item.bases = bases;
         let scope = if is_enum { Scope::Enum } else { Scope::Class };
         let mut members = self.body(&c.body, &item.path, scope);
@@ -506,7 +565,7 @@ impl Cx<'_> {
                 ..Signature::default()
             });
             if item.docs.is_none() {
-                item.docs = docstring(&init.body);
+                self.set_docs(&mut item, doc_of(init.body.first()));
             }
             for (i, stmt) in init.body.iter().enumerate() {
                 let (target, ty, value) = match stmt {
@@ -524,10 +583,7 @@ impl Cx<'_> {
                 if !matches!(&*attr.value, Expr::Name(n) if n.id.as_str() == "self") {
                     continue;
                 }
-                let doc = init.body.get(i + 1).and_then(|s| match s {
-                    Stmt::Expr(e) => string(&e.value),
-                    _ => None,
-                });
+                let doc = doc_of(init.body.get(i + 1));
                 // Annotated or documented ones only, as autodoc does.
                 if ty.is_none() && doc.is_none() {
                     continue;
@@ -539,7 +595,7 @@ impl Cx<'_> {
                 let mut field = self.named(ItemKind::Field, &item.path, name, stmt);
                 field.ty = ty;
                 field.value = value;
-                field.docs = doc;
+                self.set_docs(&mut field, doc);
                 members.push(field);
             }
         }

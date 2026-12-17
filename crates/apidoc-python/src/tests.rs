@@ -87,7 +87,10 @@ def area(shape: Circle) -> float:
 "#;
 
 fn extract(files: &[(&str, &str)], paths: &[&str]) -> (Vec<Item>, Vec<String>, Vec<String>) {
-    let dir = site("x", files);
+    // A directory per call: tests run in parallel.
+    static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = site(&format!("x{n}"), files);
     let found = super::extract::extract(
         &paths.iter().map(|p| (*p).to_owned()).collect::<Vec<_>>(),
         &dir,
@@ -498,4 +501,27 @@ fn assert_declares(
     assert_eq!(names(&defines["directives"]), all_directives);
     let prefixed: Vec<String> = roles.iter().map(|r| format!("{domain}:{r}")).collect();
     assert_eq!(names(&defines["roles"]), prefixed);
+}
+
+#[test]
+fn docs_lines_point_at_docs_text() {
+    let source = "\"\"\"Mod.\"\"\"\n\ndef f():\n    \"\"\"Sum.\n\n    More.\n    \"\"\"\n\nX = 1\nr\"\"\"Raw.\"\"\"\n\nY = 2\n\"a\\tb\"\n\nclass C:\n    def __init__(self):\n        self.z = 1\n        '''Zed.'''\n";
+    let (items, _, problems) = extract(&[("src/m.py", source)], &["src/m.py"]);
+    assert!(problems.is_empty(), "{problems:?}");
+    let at = |path: &str| {
+        let item = find(&items, path);
+        let docs = item.docs.as_deref().unwrap();
+        assert_eq!(item.docs_lines.len(), docs.lines().count(), "{path}");
+        for (line, &start) in docs.lines().zip(&item.docs_lines) {
+            let start = start as usize;
+            assert_eq!(&source[start..start + line.len()], line, "{path}");
+        }
+        item.docs_lines.clone()
+    };
+    assert_eq!(at("m"), [3]);
+    assert_eq!(at("m.f").len(), 4);
+    assert_eq!(at("m.X").len(), 1);
+    assert_eq!(at("m.C.z").len(), 1);
+    // An escape: the text isn't the source's, so no line map.
+    assert!(find(&items, "m.Y").docs_lines.is_empty());
 }
