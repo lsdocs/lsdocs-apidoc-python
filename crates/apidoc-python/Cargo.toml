@@ -7,6 +7,8 @@ edition.workspace = true
 rust-version = "1.98"
 license.workspace = true
 repository.workspace = true
+# The wheel's pyproject.toml (PyPI's lsdocs-apidoc-python) stays out of the crate.
+exclude = ["pyproject.toml"]
 
 [lints]
 workspace = true
@@ -25,3 +27,8 @@ serde_json.workspace = true
 lsdocs-parser-rst.workspace = true
 lsdocs-parser-markdown.workspace = true
 tokio = { workspace = true, features = ["macros", "rt"] }
+
+# `cargo binstall lsdocs-apidoc-python` installs the `lsdocs-apidoc-python`
+# executable from the `lsdocs-apidoc-python/v<version>` release (tag.yml).
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/{ name }/v{ version }/{ name }-{ target }{ archive-suffix }"
