@@ -8,6 +8,7 @@ build-backend = "maturin"
 [project]
 name = "lsdocs-apidoc-python"
 description = "The lsdocs apidoc-python plugin, as an executable."
+readme = "README.md"
 license = "Apache-2.0 OR MIT"
 requires-python = ">=3.11"
 dynamic = ["version"]
