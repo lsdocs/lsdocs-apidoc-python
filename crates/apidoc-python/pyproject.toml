@@ -1,0 +1,19 @@
+# The `lsdocs-apidoc-python` executable on PyPI: maturin's `bindings = "bin"`
+# puts the binary in the wheel (built by lsdocs/.github's build-wheels.yml
+# with `bindings: bin`).
+[build-system]
+requires = ["maturin>=1.9,<2"]
+build-backend = "maturin"
+
+[project]
+name = "lsdocs-apidoc-python"
+description = "The lsdocs apidoc-python plugin, as an executable."
+license = "Apache-2.0 OR MIT"
+requires-python = ">=3.11"
+dynamic = ["version"]
+
+[project.urls]
+Repository = "https://github.com/lsdocs/lsdocs-apidoc-python"
+
+[tool.maturin]
+bindings = "bin"
