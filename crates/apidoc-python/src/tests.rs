@@ -6,7 +6,7 @@ use lsdocs_apidoc::{Item, ItemKind, Visibility};
 use lsdocs_apidoc_plugin::Language;
 use lsdocs_plugin_sdk::doctree::{Node, plain_text};
 use lsdocs_plugin_sdk::protocol::{InitializeParams, ProjectInfo};
-use lsdocs_plugin_sdk::testing::{context_with_parsers, run_hooks_in};
+use lsdocs_plugin_sdk::testing::{context_with_parsers, run, run_hooks_in};
 use serde_json::json;
 
 use super::{Python, plugin, signature};
@@ -265,7 +265,7 @@ async fn documents_a_package_with_references() {
             ),
         ],
     );
-    let page = ".. py:currentmodule:: shapes\n\nSee :py:func:`area` and :py:meth:`Circle.grow`.\n\n.. py:auto:: shapes.util.helper\n";
+    let page = ".. py:currentmodule:: shapes\n\nSee :py:func:`area` and :py:meth:`Circle.grow`.\n\n.. py:auto-function:: shapes.util.helper\n";
     let plugin = plugin();
     let init = lsdocs_plugin_sdk::Setup::with_settings(
         InitializeParams {
@@ -352,9 +352,10 @@ async fn documents_a_package_with_references() {
 
 #[test]
 fn hand_written_signatures() {
+    let vocabulary = Python.vocabulary();
     let item = Python
         .describe(
-            ItemKind::Function,
+            vocabulary.construct("function").unwrap(),
             "send[T](msg: T, /, *, retries=3) -> None",
             &["net".into()],
         )
@@ -383,111 +384,10 @@ fn declared_syntax(
 }
 
 #[test]
-fn declares_hooks() {
-    assert_declares(
-        &plugin(),
-        "py",
-        &[
-            "function",
-            "class",
-            "method",
-            "classmethod",
-            "staticmethod",
-            "attribute",
-            "property",
-            "data",
-            "exception",
-            "decorator",
-            "type",
-        ],
-        &[
-            "func", "meth", "class", "exc", "attr", "data", "const", "mod", "type", "obj",
-        ],
-    );
-}
-
-/// Asserts the hooks and definitions `plugin` declares: the framework's
-/// `collect`, `generate` and `apply` for `domain`, with its object
-/// directives `objects` and roles `roles`.
-fn assert_declares(
-    plugin: &lsdocs_plugin_sdk::Plugin,
-    domain: &str,
-    objects: &[&str],
-    roles: &[&str],
-) {
-    let setup = lsdocs_plugin_sdk::testing::setup(
-        plugin,
-        lsdocs_plugin_sdk::protocol::InitializeParams::default(),
-    );
-    let capabilities = plugin.capabilities_for(&setup);
-    let directives: Vec<String> = objects
-        .iter()
-        .chain(&["module", "currentmodule"])
-        .map(|d| format!("{domain}:{d}"))
-        .collect();
-    let describing: Vec<serde_json::Value> =
-        directives.iter().map(|d| json!({"directive": d})).collect();
-    let described = json!({"collection": {
-        "name": format!("apidoc-{domain}-described"),
-        "shape": {"record": {"path": {"list": "string"}, "kind": "any"}}
-    }});
-    let index = json!({"collection": {
-        "name": format!("apidoc-{domain}-index"),
-        "shape": {"record": {"index": "any", "items": "any"}}
-    }});
-    let link_targets = json!({"collection": {
-        "name": "link-targets",
-        "shape": {"record": {
-            "domain": "string",
-            "kind": "string",
-            "name": "string",
-            "target": "target",
-            "title": {"optional": "inline"},
-            "priority": {"optional": "integer"}
-        }}
-    }});
-    let mut applying = describing.clone();
-    applying.push(json!({"directive": format!("{domain}:auto")}));
-    applying.push(json!({"role": format!("{domain}:*")}));
-    applying.extend(roles.iter().map(|r| json!({"role": r})));
-    applying.extend([json!({"node": "custom:api-item"}), index.clone()]);
-    assert_eq!(
-        serde_json::to_value(&capabilities.hooks).unwrap(),
-        json!([
-            {
-                "id": "collect",
-                "scope": "document",
-                "stage": "generate",
-                "priority": 300,
-                "reads": describing,
-                "writes": [described]
-            },
-            {
-                "id": "generate",
-                "scope": "project",
-                "stage": "generate",
-                "reads": [described],
-                "writes": [index, link_targets, {"documents": {}}]
-            },
-            {
-                "id": "apply",
-                "scope": "document",
-                "stage": "edit",
-                "priority": 300,
-                "reads": applying,
-                "writes": [{"node": "*"}]
-            }
-        ])
-    );
-    assert!(capabilities.cache.is_some());
-    let defines = serde_json::to_value(&capabilities.defines).unwrap();
-    assert_eq!(
-        defines["nodes"],
-        json!([
-            {"name": "custom:api-item", "override": true},
-            {"name": "custom:api-kind", "override": true}
-        ])
-    );
+fn declares_the_python_vocabulary() {
+    assert_eq!(Python.vocabulary().problems(), Vec::<String>::new());
+    let setup = lsdocs_plugin_sdk::testing::setup(&plugin(), InitializeParams::default());
+    let defines = serde_json::to_value(plugin().capabilities_for(&setup).defines).unwrap();
     let names = |items: &serde_json::Value| -> Vec<String> {
         items
             .as_array()
@@ -496,11 +396,209 @@ fn assert_declares(
             .map(|d| d["name"].as_str().unwrap().to_owned())
             .collect()
     };
-    let mut all_directives = directives;
-    all_directives.push(format!("{domain}:auto"));
-    assert_eq!(names(&defines["directives"]), all_directives);
-    let prefixed: Vec<String> = roles.iter().map(|r| format!("{domain}:{r}")).collect();
-    assert_eq!(names(&defines["roles"]), prefixed);
+    let constructs = [
+        "module",
+        "class",
+        "exception",
+        "function",
+        "method",
+        "class-method",
+        "static-method",
+        "property",
+        "attribute",
+        "variable",
+        "constant",
+        "type-alias",
+        "decorator",
+    ];
+    let mut directives: Vec<String> = constructs
+        .iter()
+        .flat_map(|c| [c.to_string(), format!("auto-{c}")])
+        .collect();
+    directives.extend(
+        [
+            "current-module",
+            "currentmodule",
+            "data",
+            "classmethod",
+            "staticmethod",
+            "automodule",
+            "autoclass",
+            "autoexception",
+            "autofunction",
+            "automethod",
+            "autoproperty",
+            "autoattribute",
+            "autodata",
+            "autodecorator",
+        ]
+        .map(String::from),
+    );
+    let directives: Vec<String> = directives.iter().map(|d| format!("py:{d}")).collect();
+    assert_eq!(names(&defines["directives"]), directives);
+    assert_eq!(
+        names(&defines["roles"]),
+        [
+            "py:func", "py:class", "py:exc", "py:attr", "py:data", "py:const", "py:mod", "py:type",
+            "py:obj", "py:meth",
+        ]
+    );
+    let vocabulary = Python.vocabulary();
+    let takes = |role: &str| vocabulary.role(role).unwrap().takes.clone();
+    assert_eq!(
+        takes("func"),
+        ["function", "method", "classmethod", "staticmethod"]
+    );
+    assert_eq!(takes("meth"), takes("func"));
+    assert_eq!(takes("exc"), ["exception", "class"]);
+    assert!(takes("obj").is_empty());
+}
+
+const METHODS: &str = "class C:\n    @classmethod\n    def m(cls):\n        \"\"\"Make one.\"\"\"\n\n    @staticmethod\n    def s():\n        \"\"\"Static.\"\"\"\n\n    def plain(self):\n        \"\"\"Plain.\"\"\"\n\n\ndef f():\n    \"\"\"F.\"\"\"\n";
+
+/// Runs the plugin over the module `m` (`METHODS`) and the rST page `page`.
+async fn build(page: &str) -> lsdocs_plugin_sdk::testing::TestRun {
+    build_files(&[("src/m.py", METHODS)], "src/m.py", page).await
+}
+
+/// Runs the plugin over `files`, documenting `path`, and the rST page
+/// `page`.
+async fn build_files(
+    files: &[(&str, &str)],
+    path: &str,
+    page: &str,
+) -> lsdocs_plugin_sdk::testing::TestRun {
+    static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = site(&format!("b{n}"), files);
+    let plugin = plugin();
+    let init = lsdocs_plugin_sdk::Setup::with_settings(
+        InitializeParams {
+            project: ProjectInfo {
+                root: Some(dir.to_string_lossy().into_owned()),
+                ..ProjectInfo::default()
+            },
+            ..InitializeParams::default()
+        },
+        json!({"paths": [path]}),
+    );
+    let declared = declared_syntax(&plugin, &init);
+    let (doc, diagnostics) = lsdocs_parser_rst::parse("page.rst", page, None, &declared);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let ctx = context_with_parsers(&plugin, &init, vec![lsdocs_parser_rst::plugin()]);
+    let out = run(&plugin, &ctx, vec![doc]).await.unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    out
+}
+
+/// The links on the page `build` was given.
+fn page_links(out: &lsdocs_plugin_sdk::testing::TestRun) -> Vec<String> {
+    let (doc, diagnostics) = &out.documents[0];
+    assert_eq!(doc.source, "page.rst");
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    doc.descendants()
+        .filter_map(|n| match n {
+            Node::Link(l) => Some(format!("{} -> {}", plain_text(&l.children), l.url)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn classmethod_has_its_construct() {
+    let (items, _, problems) = extract(&[("src/m.py", METHODS)], &["src/m.py"]);
+    assert!(problems.is_empty(), "{problems:?}");
+    let construct = |path: &str| find(&items, path).construct.clone();
+    assert_eq!(construct("m.C.m").as_deref(), Some("class-method"));
+    assert_eq!(construct("m.C.s").as_deref(), Some("static-method"));
+    assert_eq!(construct("m.C.plain"), None);
+    let out = build("Nothing.\n").await;
+    let kinds: Vec<(String, String)> = out
+        .entries("link-targets")
+        .into_iter()
+        .map(|e| {
+            (
+                e.value["name"].as_str().unwrap().to_owned(),
+                e.value["kind"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    for (name, kind) in [
+        ("m.C.m", "classmethod"),
+        ("m.C.s", "staticmethod"),
+        ("m.C.plain", "method"),
+        ("m.f", "function"),
+    ] {
+        assert!(
+            kinds.contains(&(name.into(), kind.into())),
+            "{name}: {kinds:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn py_func_resolves_a_method() {
+    let out = build(
+        ".. py:current-module:: m\n\nSee :py:func:`C.m`, :py:func:`C.s`, :py:func:`C.plain` and :py:func:`f`.\n",
+    )
+    .await;
+    assert_eq!(
+        page_links(&out),
+        [
+            "C.m() -> api/py/m.md#py.m.C.m",
+            "C.s() -> api/py/m.md#py.m.C.s",
+            "C.plain() -> api/py/m.md#py.m.C.plain",
+            "f() -> api/py/m.md#py.m.f",
+        ]
+    );
+}
+
+/// Packages, enums and their members are the constructs Python calls
+/// them: modules, classes and attributes.
+#[tokio::test]
+async fn packages_and_enums_are_python_constructs() {
+    let files = [(
+        "src/pkg/__init__.py",
+        "class Color(Enum):\n    \"\"\"Colors.\"\"\"\n\n    RED = 1\n    \"\"\"Warm.\"\"\"\n",
+    )];
+    let page = ".. py:current-module:: pkg\n\nSee :py:mod:`pkg`, :py:class:`Color` and :py:attr:`Color.RED`.\n\n.. py:auto-module:: pkg\n   :no-members:\n\n.. py:auto-class:: pkg.Color\n\n.. py:auto-attribute:: pkg.Color.RED\n";
+    let out = build_files(&files, "src/pkg", page).await;
+    assert_eq!(
+        page_links(&out)[..3],
+        [
+            "pkg -> api/py/pkg.md#py.pkg",
+            "Color -> api/py/pkg.md#py.pkg.Color",
+            "Color.RED -> api/py/pkg.md#py.pkg.Color.RED",
+        ]
+    );
+    let kinds: Vec<String> = out
+        .entries("link-targets")
+        .into_iter()
+        .map(|e| {
+            format!(
+                "{} {}",
+                e.value["name"].as_str().unwrap(),
+                e.value["kind"].as_str().unwrap()
+            )
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        ["pkg module", "pkg.Color class", "pkg.Color.RED attribute"]
+    );
+}
+
+#[tokio::test]
+async fn meth_alias_is_func() {
+    let roles = |role: &str| {
+        format!(
+            ".. py:currentmodule:: m\n\nSee :py:{role}:`C.m`, :py:{role}:`C.plain` and :py:{role}:`f`.\n"
+        )
+    };
+    let func = page_links(&build(&roles("func")).await);
+    let meth = page_links(&build(&roles("meth")).await);
+    assert_eq!(func.len(), 3, "{func:?}");
+    assert_eq!(meth, func);
 }
 
 #[test]

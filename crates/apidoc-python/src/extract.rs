@@ -80,6 +80,8 @@ fn package(dir: &Path, path: Vec<String>, shown: &str, found: &mut Found) -> Opt
         }
         None => Item::new(ItemKind::Package, path.clone()),
     };
+    // A package is a module, to Python.
+    item.construct = Some("module".to_owned());
     let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
         .ok()?
         .flatten()
@@ -420,7 +422,14 @@ impl Cx<'_> {
     fn named(&self, kind: ItemKind, path: &[String], name: &str, node: &impl Ranged) -> Item {
         let mut full = path.to_vec();
         full.push(name.to_owned());
+        // Python calls an enum a class, and its members attributes.
+        let construct = match kind {
+            ItemKind::Enum => Some("class"),
+            ItemKind::Variant => Some("attribute"),
+            _ => None,
+        };
         let mut item = Item::new(kind, full);
+        item.construct = construct.map(str::to_owned);
         item.visibility = visibility(name);
         item.location = self.location(node);
         item
@@ -462,6 +471,15 @@ impl Cx<'_> {
             if has(special) {
                 modifiers.push(special.to_owned());
             }
+        }
+        if in_class {
+            item.construct = if has("classmethod") {
+                Some("class-method".to_owned())
+            } else if has("staticmethod") {
+                Some("static-method".to_owned())
+            } else {
+                None
+            };
         }
         let receiver = in_class && !has("staticmethod");
         item.signature = Some(Signature {

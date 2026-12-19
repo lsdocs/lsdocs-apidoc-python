@@ -34,12 +34,24 @@
 //!   special methods. The `private` option shows them.
 //! - **Docstrings** are reStructuredText by default (`doc_format = "md"`
 //!   for Markdown), with Google, NumPy or Sphinx field list sections.
-//! - **The `py` domain:** `py:function`, `py:class`, `py:method`,
-//!   `py:classmethod`, `py:staticmethod`, `py:attribute`, `py:property`,
-//!   `py:data`, `py:exception`, `py:decorator`, `py:type`, `py:module`,
-//!   `py:currentmodule`, `py:auto`; roles `py:func`, `py:meth`,
-//!   `py:class`, `py:attr`, `py:data`, `py:const`, `py:exc`, `py:mod`,
-//!   `py:type`, `py:obj`.
+//! - **The `py` domain:** each construct has a describe directive
+//!   (`py:<construct>`, documenting one by hand) and an auto directive
+//!   (`py:auto-<construct>`, placing the generated documentation of the
+//!   item named): `module`, `class`, `exception`, `function`, `method`,
+//!   `class-method`, `static-method`, `property`, `attribute`, `variable`,
+//!   `constant`, `type-alias`, `decorator`. A `py:module` without content
+//!   is the current module until the next; `py:current-module` sets it
+//!   without documenting anything. Roles: `py:func` (functions and
+//!   methods of every kind), `py:class` and `py:exc` (classes and
+//!   exceptions), `py:attr` (attributes and properties), `py:data`
+//!   (variables and constants), `py:const` (constants and attributes),
+//!   `py:mod`, `py:type` (type aliases), `py:obj` (anything). Sphinx's
+//!   names are aliases: `py:meth` for `py:func`, `py:currentmodule`,
+//!   `py:data` (the directive, for `py:variable`), `py:classmethod`,
+//!   `py:staticmethod`, and `py:automodule`, `py:autoclass`, ...,
+//!   `py:autodata` (for `py:auto-variable`). Packages are modules, enums
+//!   classes and their members attributes; `@classmethod` and
+//!   `@staticmethod` methods are class and static methods.
 //!
 //! Settings: `paths` (required for generated pages) and those of the
 //! framework (`output`, `private`, `title`, `doc_format`, `doc_style`,
@@ -52,7 +64,9 @@ mod tests;
 use std::path::Path;
 
 use lsdocs_apidoc::{DocStyle, Item, ItemKind, ParamKind};
-use lsdocs_apidoc_plugin::{Extracted, Language, default_describe};
+use lsdocs_apidoc_plugin::{
+    Alias, Construct, Extracted, Language, RoleDecl, ScopeKind, Vocabulary, default_describe,
+};
 use lsdocs_plugin_sdk::Plugin;
 use serde_json::Value;
 
@@ -109,45 +123,65 @@ impl Language for Python {
         signature(item)
     }
 
-    fn objects(&self) -> Vec<(String, ItemKind)> {
-        [
-            ("function", ItemKind::Function),
-            ("class", ItemKind::Class),
-            ("method", ItemKind::Method),
-            ("classmethod", ItemKind::Method),
-            ("staticmethod", ItemKind::Method),
-            ("attribute", ItemKind::Field),
-            ("property", ItemKind::Property),
-            ("data", ItemKind::Variable),
-            ("exception", ItemKind::Class),
-            ("decorator", ItemKind::Function),
-            ("type", ItemKind::TypeAlias),
-        ]
-        .into_iter()
-        .map(|(n, k)| (n.to_owned(), k))
-        .collect()
-    }
-
-    fn roles(&self) -> Vec<(String, Vec<ItemKind>)> {
+    fn vocabulary(&self) -> Vocabulary {
         use ItemKind::*;
-        [
-            ("func", vec![Function, Method]),
-            ("meth", vec![Method, Function]),
-            ("class", vec![Class, Enum]),
-            ("exc", vec![Class]),
-            ("attr", vec![Field, Property, Variant, Variable, Constant]),
-            ("data", vec![Variable, Constant]),
-            ("const", vec![Constant, Variable, Variant]),
-            ("mod", vec![Module, Package]),
-            ("type", vec![TypeAlias, Class, Enum]),
-            ("obj", vec![]),
-        ]
-        .into_iter()
-        .map(|(n, k)| (n.to_owned(), k))
-        .collect()
+        let construct = Construct::new;
+        Vocabulary {
+            constructs: vec![
+                construct("module", Module, "module").scope(ScopeKind::Names),
+                construct("class", Class, "class"),
+                construct("exception", Class, "exception"),
+                construct("function", Function, "function"),
+                construct("method", Method, "method"),
+                construct("class-method", Method, "classmethod"),
+                construct("static-method", Method, "staticmethod"),
+                construct("property", Property, "property"),
+                construct("attribute", Field, "attribute"),
+                construct("variable", Variable, "data"),
+                construct("constant", Constant, "data"),
+                construct("type-alias", TypeAlias, "type"),
+                construct("decorator", Function, "function"),
+            ],
+            scope_directive: Some("current-module".into()),
+            roles: vec![
+                RoleDecl::new(
+                    "func",
+                    &["function", "method", "classmethod", "staticmethod"],
+                ),
+                RoleDecl::new("class", &["class", "exception"]),
+                RoleDecl::new("exc", &["exception", "class"]),
+                RoleDecl::new("attr", &["attribute", "property"]),
+                RoleDecl::new("data", &["data"]),
+                RoleDecl::new("const", &["data", "attribute"]),
+                RoleDecl::new("mod", &["module"]),
+                RoleDecl::new("type", &["type"]),
+                RoleDecl::new("obj", &[]),
+            ],
+            aliases: [
+                ("currentmodule", "current-module"),
+                ("data", "variable"),
+                ("classmethod", "class-method"),
+                ("staticmethod", "static-method"),
+                ("automodule", "auto-module"),
+                ("autoclass", "auto-class"),
+                ("autoexception", "auto-exception"),
+                ("autofunction", "auto-function"),
+                ("automethod", "auto-method"),
+                ("autoproperty", "auto-property"),
+                ("autoattribute", "auto-attribute"),
+                ("autodata", "auto-variable"),
+                ("autodecorator", "auto-decorator"),
+            ]
+            .into_iter()
+            .map(|(name, canonical)| Alias::directive(name, canonical))
+            .chain([Alias::role("meth", "func")])
+            .collect(),
+            domain_alias: None,
+            fallback: Vec::new(),
+        }
     }
 
-    fn describe(&self, kind: ItemKind, signature: &str, scope: &[String]) -> Option<Item> {
+    fn describe(&self, construct: &Construct, signature: &str, scope: &[String]) -> Option<Item> {
         // Python's generics are in brackets: `f[T](x: T)`.
         let signature = match signature.find('[') {
             Some(open)
@@ -165,7 +199,8 @@ impl Language for Python {
             }
             _ => signature.to_owned(),
         };
-        let mut item = default_describe(kind, &signature, scope, ".")?;
+        let mut item = default_describe(construct.kind.clone(), &signature, scope, ".")?;
+        item.construct = Some(construct.name.clone());
         // Parameter kinds from `/` and `*`, which the generic reading drops.
         if let Some(sig) = &mut item.signature
             && let Some(open) = signature.find('(')
