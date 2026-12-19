@@ -80,6 +80,8 @@ fn package(dir: &Path, path: Vec<String>, shown: &str, found: &mut Found) -> Opt
         }
         None => Item::new(ItemKind::Package, path.clone()),
     };
+    // A package is a module, to Python.
+    item.construct = Some("module".to_owned());
     let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
         .ok()?
         .flatten()
@@ -356,7 +358,7 @@ impl Cx<'_> {
                         let kind = if ty.ends_with("TypeAlias") {
                             ItemKind::TypeAlias
                         } else {
-                            data_kind(name.id.as_str(), scope)
+                            data_kind(scope)
                         };
                         let mut item = self.named(kind.clone(), path, name.id.as_str(), stmt);
                         if kind == ItemKind::TypeAlias {
@@ -372,12 +374,7 @@ impl Cx<'_> {
                 },
                 Stmt::Assign(a) => match a.targets.as_slice() {
                     [Expr::Name(name)] if name.id.as_str() != "__all__" => {
-                        let mut item = self.named(
-                            data_kind(name.id.as_str(), scope),
-                            path,
-                            name.id.as_str(),
-                            stmt,
-                        );
+                        let mut item = self.named(data_kind(scope), path, name.id.as_str(), stmt);
                         item.value = Some(self.short(&*a.value));
                         self.set_docs(&mut item, next_doc);
                         Some(item)
@@ -420,7 +417,18 @@ impl Cx<'_> {
     fn named(&self, kind: ItemKind, path: &[String], name: &str, node: &impl Ranged) -> Item {
         let mut full = path.to_vec();
         full.push(name.to_owned());
+        // Python calls an enum a class, and its members attributes. It
+        // has no constants: an ALL_CAPS module variable is one by
+        // convention, a variable all the same.
+        let construct = match kind {
+            ItemKind::Enum => Some("class"),
+            ItemKind::Variant => Some("attribute"),
+            ItemKind::Variable if is_constant(name) => Some("constant"),
+            ItemKind::Variable => Some("variable"),
+            _ => None,
+        };
         let mut item = Item::new(kind, full);
+        item.construct = construct.map(str::to_owned);
         item.visibility = visibility(name);
         item.location = self.location(node);
         item
@@ -462,6 +470,15 @@ impl Cx<'_> {
             if has(special) {
                 modifiers.push(special.to_owned());
             }
+        }
+        if in_class {
+            item.construct = if has("classmethod") {
+                Some("class-method".to_owned())
+            } else if has("staticmethod") {
+                Some("static-method".to_owned())
+            } else {
+                None
+            };
         }
         let receiver = in_class && !has("staticmethod");
         item.signature = Some(Signature {
@@ -619,19 +636,18 @@ impl Cx<'_> {
     }
 }
 
-fn data_kind(name: &str, scope: Scope) -> ItemKind {
+fn data_kind(scope: Scope) -> ItemKind {
     match scope {
         Scope::Enum => ItemKind::Variant,
         Scope::Class => ItemKind::Field,
-        Scope::Module
-            if name
-                .chars()
-                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_') =>
-        {
-            ItemKind::Constant
-        }
         Scope::Module => ItemKind::Variable,
     }
+}
+
+/// Whether `name` is a constant's by Python's convention: ALL_CAPS.
+fn is_constant(name: &str) -> bool {
+    name.chars()
+        .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
 }
 
 fn is_overload(stmt: &Stmt) -> bool {

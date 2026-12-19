@@ -11,6 +11,23 @@ runtime), in the `py` domain. Its MSRV is 1.98 (ruff's crates).
 The plugin's settings and output are described in the lsdocs
 documentation (https://lsdocs.github.io, "apidoc-python").
 
+## The `py` domain
+
+Each construct has a describe directive (`py:<construct>`) and an auto
+directive (`py:auto-<construct>`): `module`, `class`, `exception`,
+`function`, `method`, `class-method`, `static-method`, `property`,
+`attribute`, `variable`, `constant`, `type-alias`, `decorator`;
+`py:current-module` sets the current module. Python has no constants: a
+`constant` is a module variable named in ALL_CAPS, so `py:auto-variable`
+takes it too, while `py:auto-constant` takes only those. Roles: `py:func`,
+`py:class`, `py:exc`, `py:attr`, `py:data`, `py:const`, `py:mod`,
+`py:type`, `py:obj`. Sphinx's names are aliases where they mean the same:
+`py:meth` (`py:func`), `py:currentmodule`, `py:data` (the directive,
+`py:variable`), `py:classmethod`, `py:staticmethod`, `py:automodule`,
+`py:autoclass`, `py:autoexception`, `py:autofunction`, `py:automethod`,
+`py:autoproperty`, `py:autoattribute`, `py:autodata`
+(`py:auto-variable`), `py:autodecorator`.
+
 ## The executable
 
 lsdocs has the plugin built in. The `lsdocs-apidoc-python` executable is
@@ -30,6 +47,11 @@ It has no commands; `--version` prints the plugin's version and protocol
 version. It needs nothing besides itself at run time.
 
 ## Known limitations
+
+- Exceptions and decorators are not told apart from classes and
+  functions: a static read cannot tell reliably. Their items are classes
+  and functions, which `py:auto-exception`, `py:auto-decorator`,
+  `py:exc` and `py:func` take.
 
 - Re-exports (`from ._native import Context` in a package's `__init__`)
   document nothing; Sphinx's autodoc imports the package and would show
