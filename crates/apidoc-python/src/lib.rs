@@ -50,8 +50,10 @@
 //!   `py:data` (the directive, for `py:variable`), `py:classmethod`,
 //!   `py:staticmethod`, and `py:automodule`, `py:autoclass`, ...,
 //!   `py:autodata` (for `py:auto-variable`). Packages are modules, enums
-//!   classes and their members attributes; `@classmethod` and
-//!   `@staticmethod` methods are class and static methods.
+//!   classes and their members attributes; ALL_CAPS module variables
+//!   are constants (variables still: `py:auto-variable` takes them);
+//!   `@classmethod` and `@staticmethod` methods are class and static
+//!   methods.
 //!
 //! Settings: `paths` (required for generated pages) and those of the
 //! framework (`output`, `private`, `title`, `doc_format`, `doc_style`,
@@ -138,7 +140,7 @@ impl Language for Python {
                 construct("property", Property, "property"),
                 construct("attribute", Field, "attribute"),
                 construct("variable", Variable, "data"),
-                construct("constant", Constant, "data"),
+                construct("constant", Variable, "data"),
                 construct("type-alias", TypeAlias, "type"),
                 construct("decorator", Function, "function"),
             ],

@@ -181,8 +181,16 @@ fn extracts_packages_modules_and_members() {
     assert_eq!(find(&items, "shapes.area").visibility, Visibility::Public);
     let origin = find(&items, "shapes.ORIGIN");
     assert_eq!(
-        (origin.kind.clone(), origin.docs.as_deref()),
-        (ItemKind::Constant, Some("Where everything starts."))
+        (
+            origin.kind.clone(),
+            origin.construct.as_deref(),
+            origin.docs.as_deref()
+        ),
+        (
+            ItemKind::Variable,
+            Some("constant"),
+            Some("Where everything starts.")
+        )
     );
     assert_eq!(signature(origin), "ORIGIN: tuple[int, int] = (0, 0)");
     assert_eq!(
@@ -622,4 +630,57 @@ fn docs_lines_point_at_docs_text() {
     assert_eq!(at("m.C.z").len(), 1);
     // An escape: the text isn't the source's, so no line map.
     assert!(find(&items, "m.Y").docs_lines.is_empty());
+}
+
+/// Python has no constants: an ALL_CAPS module name is a variable by
+/// convention, so `py:autodata` takes it and `py:auto-constant` takes
+/// only it.
+#[tokio::test]
+async fn constants_are_variables() {
+    let files = [(
+        "src/m.py",
+        "MAX_SIZE = 10\n\"\"\"Biggest.\"\"\"\n\nsize = 1\n\"\"\"Now.\"\"\"\n",
+    )];
+    let page = ".. py:current-module:: m\n\nSee :py:data:`MAX_SIZE` and :py:const:`MAX_SIZE`.\n\n.. py:autodata:: m.MAX_SIZE\n\n.. py:auto-constant:: m.MAX_SIZE\n\n.. py:autodata:: m.size\n\n.. py:auto-constant:: m.size\n";
+    let out = build_files(&files, "src/m.py", page).await;
+    let (doc, diagnostics) = &out.documents[0];
+    let messages: Vec<&str> = diagnostics.iter().map(|d| d.message.as_str()).collect();
+    assert_eq!(
+        messages,
+        ["py:auto-constant: \"m.size\" is a variable, not a constant"]
+    );
+    let links: Vec<String> = doc
+        .descendants()
+        .filter_map(|n| match n {
+            Node::Link(l) => Some(format!("{} -> {}", plain_text(&l.children), l.url)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        links[..2],
+        [
+            "MAX_SIZE -> api/py/m.md#py.m.MAX_SIZE",
+            "MAX_SIZE -> api/py/m.md#py.m.MAX_SIZE",
+        ]
+    );
+}
+
+/// The `link-roles` entries other plugins (ext-ref's tests) copy.
+#[tokio::test]
+async fn link_roles_entries() {
+    let out = build("Nothing.\n").await;
+    let entries: Vec<serde_json::Value> = out
+        .entries("link-roles")
+        .into_iter()
+        .map(|e| e.value)
+        .collect();
+    for role in ["func", "meth"] {
+        let entry = json!({
+            "domain": "py",
+            "role": role,
+            "kinds": ["function", "method", "classmethod", "staticmethod"],
+            "domains": ["py"],
+        });
+        assert!(entries.contains(&entry), "no {entry} in {entries:#?}");
+    }
 }

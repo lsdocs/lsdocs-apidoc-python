@@ -17,7 +17,9 @@ Each construct has a describe directive (`py:<construct>`) and an auto
 directive (`py:auto-<construct>`): `module`, `class`, `exception`,
 `function`, `method`, `class-method`, `static-method`, `property`,
 `attribute`, `variable`, `constant`, `type-alias`, `decorator`;
-`py:current-module` sets the current module. Roles: `py:func`,
+`py:current-module` sets the current module. Python has no constants: a
+`constant` is a module variable named in ALL_CAPS, so `py:auto-variable`
+takes it too, while `py:auto-constant` takes only those. Roles: `py:func`,
 `py:class`, `py:exc`, `py:attr`, `py:data`, `py:const`, `py:mod`,
 `py:type`, `py:obj`. Sphinx's names are aliases where they mean the same:
 `py:meth` (`py:func`), `py:currentmodule`, `py:data` (the directive,
