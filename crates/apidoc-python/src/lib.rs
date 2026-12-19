@@ -44,8 +44,9 @@
 //!   without documenting anything. Roles: `py:func` (functions and
 //!   methods of every kind), `py:class` and `py:exc` (classes and
 //!   exceptions), `py:attr` (attributes and properties), `py:data`
-//!   (variables and constants), `py:const` (constants and attributes),
-//!   `py:mod`, `py:type` (type aliases), `py:obj` (anything). Sphinx's
+//!   (variables and constants), `py:const` (variables, constants and
+//!   attributes), `py:mod`, `py:type` (type aliases), `py:obj`
+//!   (anything). Sphinx's
 //!   names are aliases: `py:meth` for `py:func`, `py:currentmodule`,
 //!   `py:data` (the directive, for `py:variable`), `py:classmethod`,
 //!   `py:staticmethod`, and `py:automodule`, `py:autoclass`, ...,
