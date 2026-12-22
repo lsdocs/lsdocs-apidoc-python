@@ -2,8 +2,9 @@
 //!
 //! Reads Python packages and modules statically, with ruff's parser (no
 //! code runs, nothing is imported), and documents them with the API
-//! framework (`lsdocs-apidoc-plugin`): a page per module under `api/py`,
-//! the `py` domain's directives and roles, references between them.
+//! framework (`lsdocs-apidoc-plugin`): the `py` domain's directives and
+//! roles, which place items in hand-written pages, and references between
+//! them.
 //!
 //! ```toml
 //! [[plugins]]
@@ -17,7 +18,10 @@
 //! paths = ["src/mypkg"]
 //! ```
 //!
-//! - **Paths** (relative to the site directory): a directory is a package
+//! - **Paths** (relative to the project directory): a table entry
+//!   (`{ path = "src/pkg", doc_style = "numpy" }`) sets the syntax of the
+//!   docstrings under it; an entry inside a directory another names
+//!   documents nothing new. A directory is a package
 //!   (`__init__.py`, its modules and subpackages; names starting with `_`
 //!   are skipped), a `.py` or `.pyi` file a module. A stub (`.pyi`) is read
 //!   instead of the module next to it.
@@ -32,8 +36,9 @@
 //! - **Private items:** names starting with `_` (but not `__dunder__`
 //!   ones), names a module's `__all__` leaves out, and undocumented
 //!   special methods. The `private` option shows them.
-//! - **Docstrings** are reStructuredText by default (`doc_format = "md"`
-//!   for Markdown), with Google, NumPy or Sphinx field list sections.
+//! - **Docstrings** are reStructuredText in the Sphinx style by default
+//!   (`doc_format = "md"` for Markdown; `doc_style = "google"` or
+//!   `"numpy"` for those sections, plugin-wide or on a `paths` entry).
 //! - **The `py` domain:** each construct has a describe directive
 //!   (`py:<construct>`, documenting one by hand) and an auto directive
 //!   (`py:auto-<construct>`, placing the generated documentation of the
@@ -55,9 +60,8 @@
 //!   `@classmethod` and `@staticmethod` methods are class and static
 //!   methods.
 //!
-//! Settings: `paths` (required for generated pages) and those of the
-//! framework (`output`, `private`, `title`, `doc_format`, `doc_style`,
-//! `generate`).
+//! Settings: `paths` and those of the framework (`private`, `primary`,
+//! `doc_format`, `doc_style`).
 
 mod extract;
 #[cfg(test)]
@@ -67,7 +71,7 @@ use std::path::Path;
 
 use lsdocs_apidoc::{DocStyle, Item, ItemKind, ParamKind};
 use lsdocs_apidoc_plugin::{
-    Alias, Construct, Extracted, Language, RoleDecl, ScopeKind, Vocabulary, default_describe,
+    Alias, Construct, Extracted, Language, RoleDecl, Run, ScopeKind, Vocabulary, default_describe,
 };
 use lsdocs_plugin_sdk::Plugin;
 use serde_json::Value;
@@ -75,6 +79,30 @@ use serde_json::Value;
 /// The plugin, as registered with the host.
 pub fn plugin() -> Plugin {
     lsdocs_apidoc_plugin::plugin(Python, env!("CARGO_PKG_VERSION"))
+}
+
+/// The paths of the `paths` setting: each a string, or a table with a
+/// `path` (and the syntax keys, which the framework reads).
+fn paths(options: &Value) -> Result<Vec<String>, String> {
+    const MESSAGE: &str =
+        "`paths` must be a list of paths or `{ path, doc_format, doc_style }` tables";
+    let Some(entries) = options.get("paths") else {
+        return Err("the `paths` option is missing".into());
+    };
+    entries
+        .as_array()
+        .ok_or(MESSAGE)?
+        .iter()
+        .map(|entry| match entry {
+            Value::String(path) => Ok(path.clone()),
+            Value::Object(table) => table
+                .get("path")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .ok_or_else(|| format!("{MESSAGE}: an entry has no `path`")),
+            _ => Err(MESSAGE.to_owned()),
+        })
+        .collect()
 }
 
 /// Python.
@@ -104,16 +132,12 @@ impl Language for Python {
     }
 
     fn doc_style(&self) -> DocStyle {
-        DocStyle::Auto
+        DocStyle::Sphinx
     }
 
-    fn extract(&self, options: &Value, root: &Path) -> Result<Extracted, String> {
-        let paths: Vec<String> = match options.get("paths") {
-            Some(paths) => serde_json::from_value(paths.clone())
-                .map_err(|e| format!("`paths` must be a list of paths: {e}"))?,
-            None => return Err("the `paths` option is missing".into()),
-        };
-        let found = extract::extract(&paths, root);
+    fn extract(&self, options: &Value, root: &Path, run: &Run) -> Result<Extracted, String> {
+        let paths = paths(options)?;
+        let found = extract::extract(&paths, root, run)?;
         Ok(Extracted {
             items: found.items,
             files: found.files,

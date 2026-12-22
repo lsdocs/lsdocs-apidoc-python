@@ -4,7 +4,10 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use lsdocs_apidoc::{Item, ItemKind, Location, Param, ParamKind, Signature, Visibility};
+use lsdocs_apidoc::{
+    Item, ItemKind, Location, Param, ParamKind, Signature, Visibility, docs_map_of_lines,
+};
+use lsdocs_apidoc_plugin::Run;
 use lsdocs_plugin_sdk::protocol::{Diagnostic, Severity};
 use ruff_python_ast::{Expr, Parameters, Stmt, StmtClassDef, StmtFunctionDef};
 use ruff_text_size::{Ranged, TextRange};
@@ -22,32 +25,160 @@ pub(crate) struct Found {
 
 /// Extracts the packages and modules at `paths` (relative to `root`): a
 /// directory is a package (its `__init__` and every module below it), a
-/// `.py` or `.pyi` file a module.
-pub(crate) fn extract(paths: &[String], root: &Path) -> Found {
-    let mut found = Found::default();
-    for path in paths {
+/// `.py` or `.pyi` file a module. A path inside another one documents
+/// nothing new (it is there for its settings); a repeated one is read
+/// once. Reports progress per file through `run`, and is `Err` once it
+/// is cancelled.
+pub(crate) fn extract(paths: &[String], root: &Path, run: &Run) -> Result<Found, String> {
+    let paths = top_level(paths, root);
+    let mut walk = Walk {
+        found: Found::default(),
+        run,
+        total: paths.iter().map(|p| count(&root.join(p))).sum(),
+        read: 0,
+    };
+    for path in &paths {
         let full = root.join(path);
         let name = full
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_default();
         if full.is_dir() {
-            if let Some(item) = package(&full, vec![name], path, &mut found) {
-                found.items.push(item);
+            if let Some(item) = package(&full, vec![name], path, &mut walk) {
+                walk.found.items.push(item);
             }
         } else if full.is_file() {
-            if let Some(item) = module_file(&full, vec![name], path, ItemKind::Module, &mut found) {
-                found.items.push(item);
+            if let Some(item) = module_file(&full, vec![name], path, ItemKind::Module, &mut walk) {
+                walk.found.items.push(item);
             }
         } else {
-            found.diagnostics.push(problem(
+            walk.found.diagnostics.push(problem(
                 path,
                 None,
                 format!("no such file or directory: {path}"),
             ));
         }
+        if run.cancelled() {
+            return Err("cancelled".into());
+        }
     }
-    found
+    Ok(walk.found)
+}
+
+/// The state of one extraction: what is found, and how far it is.
+struct Walk<'a> {
+    found: Found,
+    run: &'a Run,
+    /// The Python files there are, and how many are read.
+    total: usize,
+    read: usize,
+}
+
+/// `paths` without those inside a directory another one names (or
+/// repeating one), in order. A path that does not exist is kept: it is
+/// reported.
+fn top_level(paths: &[String], root: &Path) -> Vec<String> {
+    let normal: Vec<String> = paths.iter().map(|p| normalise(p)).collect();
+    paths
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| {
+            let own = &normal[*i];
+            !normal.iter().enumerate().any(|(j, other)| {
+                let inside = own
+                    .strip_prefix(other.as_str())
+                    .is_some_and(|rest| rest.starts_with('/'))
+                    && root.join(other).is_dir();
+                inside || (own == other && j < *i)
+            })
+        })
+        .map(|(_, p)| p.clone())
+        .collect()
+}
+
+/// `path` with `/` separators, without `.` segments or a trailing `/`,
+/// and with each `..` folded into the segment before it.
+fn normalise(path: &str) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    for part in path.split(['/', '\\']) {
+        match part {
+            "" | "." => {}
+            ".." if parts.last().is_some_and(|p| *p != "..") => {
+                parts.pop();
+            }
+            part => parts.push(part),
+        }
+    }
+    parts.join("/")
+}
+
+/// The Python files `extract` reads at `path`.
+fn count(path: &Path) -> usize {
+    if path.is_dir() {
+        let (init, children) = children(path);
+        usize::from(init.is_some())
+            + children
+                .iter()
+                .map(|c| match c {
+                    Child::Package(dir, _) => count(dir),
+                    Child::Module(..) => 1,
+                })
+                .sum::<usize>()
+    } else {
+        usize::from(path.is_file())
+    }
+}
+
+/// What a package directory holds besides its `__init__`.
+enum Child {
+    /// A subpackage: its directory and name.
+    Package(PathBuf, String),
+    /// A module: its source and stem.
+    Module(PathBuf, String),
+}
+
+/// The `__init__` source of the package at `dir`, and its subpackages and
+/// modules in name order. Names starting with `_` (but not `__`) are left
+/// out, so are dot directories, and a `.py` beside a `.pyi`.
+fn children(dir: &Path) -> (Option<PathBuf>, Vec<Child>) {
+    let init = module_source(dir, "__init__");
+    let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .collect();
+    entries.sort();
+    let mut out = Vec::new();
+    let mut seen = BTreeSet::new();
+    for entry in entries {
+        let Some(name) = entry.file_name().map(|n| n.to_string_lossy().into_owned()) else {
+            continue;
+        };
+        if entry.is_dir() {
+            let is_package = module_source(&entry, "__init__").is_some();
+            if is_package && !name.starts_with(['.', '_']) {
+                out.push(Child::Package(entry, name));
+            }
+            continue;
+        }
+        let Some(stem) = name
+            .strip_suffix(".pyi")
+            .or_else(|| name.strip_suffix(".py"))
+        else {
+            continue;
+        };
+        if stem == "__init__"
+            || stem.starts_with('_') && !stem.starts_with("__")
+            || !seen.insert(stem.to_owned())
+        {
+            continue;
+        }
+        if let Some(source) = module_source(dir, stem) {
+            out.push(Child::Module(source, stem.to_owned()));
+        }
+    }
+    (init, out)
 }
 
 fn problem(file: &str, line: Option<u32>, message: String) -> Diagnostic {
@@ -72,59 +203,35 @@ fn module_source(dir: &Path, stem: &str) -> Option<PathBuf> {
 
 /// A package directory: its `__init__` as the package's own module, and
 /// its modules and subpackages as members.
-fn package(dir: &Path, path: Vec<String>, shown: &str, found: &mut Found) -> Option<Item> {
-    let mut item = match module_source(dir, "__init__") {
+fn package(dir: &Path, path: Vec<String>, shown: &str, walk: &mut Walk) -> Option<Item> {
+    let (init, children) = children(dir);
+    let mut item = match init {
         Some(init) => {
             let shown = format!("{shown}/{}", init.file_name()?.to_string_lossy());
-            module_file(&init, path.clone(), &shown, ItemKind::Package, found)?
+            module_file(&init, path.clone(), &shown, ItemKind::Package, walk)?
         }
         None => Item::new(ItemKind::Package, path.clone()),
     };
     // A package is a module, to Python.
     item.construct = Some("module".to_owned());
-    let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
-        .ok()?
-        .flatten()
-        .map(|e| e.path())
-        .collect();
-    entries.sort();
-    let mut seen = BTreeSet::new();
-    for entry in entries {
-        let Some(name) = entry.file_name().map(|n| n.to_string_lossy().into_owned()) else {
-            continue;
-        };
-        let shown_entry = format!("{shown}/{name}");
-        if entry.is_dir() {
-            let is_package = module_source(&entry, "__init__").is_some();
-            if is_package && !name.starts_with(['.', '_']) {
+    for child in children {
+        match child {
+            Child::Package(entry, name) => {
+                let shown_entry = format!("{shown}/{name}");
                 let mut sub = path.clone();
                 sub.push(name);
-                if let Some(child) = package(&entry, sub, &shown_entry, found) {
+                if let Some(child) = package(&entry, sub, &shown_entry, walk) {
                     item.members.push(child);
                 }
             }
-            continue;
-        }
-        let Some(stem) = name
-            .strip_suffix(".pyi")
-            .or_else(|| name.strip_suffix(".py"))
-        else {
-            continue;
-        };
-        if stem == "__init__"
-            || stem.starts_with('_') && !stem.starts_with("__")
-            || !seen.insert(stem.to_owned())
-        {
-            continue;
-        }
-        let Some(source) = module_source(dir, stem) else {
-            continue;
-        };
-        let mut sub = path.clone();
-        sub.push(stem.to_owned());
-        let shown = format!("{shown}/{}", source.file_name()?.to_string_lossy());
-        if let Some(child) = module_file(&source, sub, &shown, ItemKind::Module, found) {
-            item.members.push(child);
+            Child::Module(source, stem) => {
+                let mut sub = path.clone();
+                sub.push(stem);
+                let shown = format!("{shown}/{}", source.file_name()?.to_string_lossy());
+                if let Some(child) = module_file(&source, sub, &shown, ItemKind::Module, walk) {
+                    item.members.push(child);
+                }
+            }
         }
     }
     Some(item)
@@ -136,8 +243,17 @@ fn module_file(
     path: Vec<String>,
     shown: &str,
     kind: ItemKind,
-    found: &mut Found,
+    walk: &mut Walk,
 ) -> Option<Item> {
+    if walk.run.cancelled() {
+        return None;
+    }
+    walk.read += 1;
+    if let Some(percent) = (walk.read * 100).checked_div(walk.total) {
+        walk.run
+            .progress("Reading Python files", u8::try_from(percent.min(100)).ok());
+    }
+    let found = &mut walk.found;
     found.files.push(shown.to_owned());
     let source = match std::fs::read_to_string(file) {
         Ok(text) => text,
@@ -329,8 +445,8 @@ impl Cx<'_> {
     /// Sets `item`'s docs to docstring `doc`, with where its lines are.
     fn set_docs(&self, item: &mut Item, doc: Option<&Expr>) {
         item.docs = doc.and_then(string);
-        item.docs_lines = match (doc, &item.docs) {
-            (Some(doc), Some(text)) => lines_of(self.source, doc, text),
+        item.docs_map = match (doc, &item.docs) {
+            (Some(doc), Some(text)) => docs_map_of_lines(text, &lines_of(self.source, doc, text)),
             _ => Vec::new(),
         };
     }
