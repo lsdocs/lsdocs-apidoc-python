@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use lsdocs_apidoc::{Item, ItemKind, Visibility};
-use lsdocs_apidoc_plugin::Language;
+use lsdocs_apidoc_plugin::{Language, Run};
 use lsdocs_plugin_sdk::doctree::{Node, plain_text};
 use lsdocs_plugin_sdk::protocol::{InitializeParams, ProjectInfo};
 use lsdocs_plugin_sdk::testing::{context_with_parsers, run, run_hooks_in};
@@ -94,7 +94,9 @@ fn extract(files: &[(&str, &str)], paths: &[&str]) -> (Vec<Item>, Vec<String>, V
     let found = super::extract::extract(
         &paths.iter().map(|p| (*p).to_owned()).collect::<Vec<_>>(),
         &dir,
-    );
+        &Run::detached(),
+    )
+    .unwrap();
     let _ = std::fs::remove_dir_all(&dir);
     let problems = found
         .diagnostics
@@ -273,7 +275,7 @@ async fn documents_a_package_with_references() {
             ),
         ],
     );
-    let page = ".. py:currentmodule:: shapes\n\nSee :py:func:`area` and :py:meth:`Circle.grow`.\n\n.. py:auto-function:: shapes.util.helper\n";
+    let page = ".. py:currentmodule:: shapes\n\nSee :py:func:`area` and :py:meth:`Circle.grow`.\n\n.. py:auto-function:: shapes.util.helper\n\n.. py:auto-module:: shapes\n   :no-members:\n\n.. py:auto-class:: shapes.Circle\n\n.. py:auto-function:: shapes.area\n";
     let plugin = plugin();
     let init = lsdocs_plugin_sdk::Setup::with_settings(
         InitializeParams {
@@ -302,15 +304,7 @@ async fn documents_a_package_with_references() {
         assert!(diagnostics.is_empty(), "{}: {diagnostics:?}", doc.source);
     }
     let sources: Vec<&str> = out.iter().map(|(d, _)| d.source.as_str()).collect();
-    assert_eq!(
-        sources,
-        [
-            "guide.rst",
-            "api/py/index.md",
-            "api/py/shapes.md",
-            "api/py/shapes.util.md"
-        ]
-    );
+    assert_eq!(sources, ["guide.rst"]);
     let links = |nodes: &[Node]| -> Vec<String> {
         nodes
             .iter()
@@ -322,11 +316,12 @@ async fn documents_a_package_with_references() {
             .collect()
     };
     let (guide, _) = &out[0];
+    let all = links(&guide.children);
     assert_eq!(
-        links(&guide.children),
+        all[..2],
         [
-            "area() -> api/py/shapes.md#py.shapes.area",
-            "Circle.grow() -> api/py/shapes.md#py.shapes.Circle.grow"
+            "area() -> #py.shapes.area",
+            "Circle.grow() -> #py.shapes.Circle.grow"
         ]
     );
     assert!(
@@ -334,14 +329,13 @@ async fn documents_a_package_with_references() {
             .descendants()
             .any(|n| matches!(n, Node::CodeBlock(c) if c.value == "helper(x)"))
     );
-    let (shapes, _) = &out[2];
+    let shapes = guide;
     // The package docstring is reStructuredText: emphasis, and a reference.
     assert!(
         shapes
             .descendants()
             .any(|n| matches!(n, Node::Emphasis(e) if plain_text(&e.children) == "shapes"))
     );
-    let all = links(&shapes.children);
     assert!(
         all.contains(&"Circle -> #py.shapes.Circle".to_owned()),
         "{all:?}"
@@ -370,7 +364,8 @@ fn hand_written_signatures() {
         .unwrap();
     assert_eq!(item.path, ["net", "send"]);
     assert_eq!(signature(&item), "send[T](msg: T, /, *, retries=3) -> None");
-    let missing = super::extract::extract(&["nope".into()], Path::new("."));
+    let missing =
+        super::extract::extract(&["nope".into()], Path::new("."), &Run::detached()).unwrap();
     assert_eq!(
         missing.diagnostics[0].message,
         "no such file or directory: nope"
@@ -464,9 +459,11 @@ fn declares_the_python_vocabulary() {
 
 const METHODS: &str = "class C:\n    @classmethod\n    def m(cls):\n        \"\"\"Make one.\"\"\"\n\n    @staticmethod\n    def s():\n        \"\"\"Static.\"\"\"\n\n    def plain(self):\n        \"\"\"Plain.\"\"\"\n\n\ndef f():\n    \"\"\"F.\"\"\"\n";
 
-/// Runs the plugin over the module `m` (`METHODS`) and the rST page `page`.
+/// Runs the plugin over the module `m` (`METHODS`) and the rST page `page`,
+/// which has `m` placed after it.
 async fn build(page: &str) -> lsdocs_plugin_sdk::testing::TestRun {
-    build_files(&[("src/m.py", METHODS)], "src/m.py", page).await
+    let page = format!("{page}\n.. py:auto-module:: m\n");
+    build_files(&[("src/m.py", METHODS)], "src/m.py", &page).await
 }
 
 /// Runs the plugin over `files`, documenting `path`, and the rST page
@@ -474,6 +471,15 @@ async fn build(page: &str) -> lsdocs_plugin_sdk::testing::TestRun {
 async fn build_files(
     files: &[(&str, &str)],
     path: &str,
+    page: &str,
+) -> lsdocs_plugin_sdk::testing::TestRun {
+    build_with(files, json!({"paths": [path]}), page).await
+}
+
+/// Runs the plugin with `settings` over `files` and the rST page `page`.
+async fn build_with(
+    files: &[(&str, &str)],
+    settings: serde_json::Value,
     page: &str,
 ) -> lsdocs_plugin_sdk::testing::TestRun {
     static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -488,7 +494,7 @@ async fn build_files(
             },
             ..InitializeParams::default()
         },
-        json!({"paths": [path]}),
+        settings,
     );
     let declared = declared_syntax(&plugin, &init);
     let (doc, diagnostics) = lsdocs_parser_rst::parse("page.rst", page, None, &declared);
@@ -551,12 +557,12 @@ async fn py_func_resolves_a_method() {
     )
     .await;
     assert_eq!(
-        page_links(&out),
+        page_links(&out)[..4],
         [
-            "C.m() -> api/py/m.md#py.m.C.m",
-            "C.s() -> api/py/m.md#py.m.C.s",
-            "C.plain() -> api/py/m.md#py.m.C.plain",
-            "f() -> api/py/m.md#py.m.f",
+            "C.m() -> #py.m.C.m",
+            "C.s() -> #py.m.C.s",
+            "C.plain() -> #py.m.C.plain",
+            "f() -> #py.m.f",
         ]
     );
 }
@@ -574,9 +580,9 @@ async fn packages_and_enums_are_python_constructs() {
     assert_eq!(
         page_links(&out)[..3],
         [
-            "pkg -> api/py/pkg.md#py.pkg",
-            "Color -> api/py/pkg.md#py.pkg.Color",
-            "Color.RED -> api/py/pkg.md#py.pkg.Color.RED",
+            "pkg -> #py.pkg",
+            "Color -> #py.pkg.Color",
+            "Color.RED -> #py.pkg.Color.RED",
         ]
     );
     let kinds: Vec<String> = out
@@ -605,31 +611,36 @@ async fn meth_alias_is_func() {
     };
     let func = page_links(&build(&roles("func")).await);
     let meth = page_links(&build(&roles("meth")).await);
-    assert_eq!(func.len(), 3, "{func:?}");
+    assert_eq!(func[..3].len(), 3, "{func:?}");
     assert_eq!(meth, func);
 }
 
 #[test]
-fn docs_lines_point_at_docs_text() {
+fn docs_map_points_at_docs_text() {
     let source = "\"\"\"Mod.\"\"\"\n\ndef f():\n    \"\"\"Sum.\n\n    More.\n    \"\"\"\n\nX = 1\nr\"\"\"Raw.\"\"\"\n\nY = 2\n\"a\\tb\"\n\nclass C:\n    def __init__(self):\n        self.z = 1\n        '''Zed.'''\n";
     let (items, _, problems) = extract(&[("src/m.py", source)], &["src/m.py"]);
     assert!(problems.is_empty(), "{problems:?}");
     let at = |path: &str| {
         let item = find(&items, path);
         let docs = item.docs.as_deref().unwrap();
-        assert_eq!(item.docs_lines.len(), docs.lines().count(), "{path}");
-        for (line, &start) in docs.lines().zip(&item.docs_lines) {
-            let start = start as usize;
-            assert_eq!(&source[start..start + line.len()], line, "{path}");
+        assert_eq!(item.docs_map.len(), docs.lines().count(), "{path}");
+        for (line, span) in docs.lines().zip(&item.docs_map) {
+            let [text, end] = span.text.map(|n| n as usize);
+            assert_eq!(&docs[text..end], line, "{path}");
+            let [start, end] = span.source.map(|n| n as usize);
+            assert_eq!(&source[start..end], line, "{path}");
         }
-        item.docs_lines.clone()
+        item.docs_map
+            .iter()
+            .map(|s| s.source[0])
+            .collect::<Vec<_>>()
     };
     assert_eq!(at("m"), [3]);
     assert_eq!(at("m.f").len(), 4);
     assert_eq!(at("m.X").len(), 1);
     assert_eq!(at("m.C.z").len(), 1);
     // An escape: the text isn't the source's, so no line map.
-    assert!(find(&items, "m.Y").docs_lines.is_empty());
+    assert!(find(&items, "m.Y").docs_map.is_empty());
 }
 
 /// Python has no constants: an ALL_CAPS module name is a variable by
@@ -658,10 +669,7 @@ async fn constants_are_variables() {
         .collect();
     assert_eq!(
         links[..2],
-        [
-            "MAX_SIZE -> api/py/m.md#py.m.MAX_SIZE",
-            "MAX_SIZE -> api/py/m.md#py.m.MAX_SIZE",
-        ]
+        ["MAX_SIZE -> #py.m.MAX_SIZE", "MAX_SIZE -> #py.m.MAX_SIZE",]
     );
 }
 
@@ -683,4 +691,85 @@ async fn link_roles_entries() {
         });
         assert!(entries.contains(&entry), "no {entry} in {entries:#?}");
     }
+}
+
+const SPHINX_DOC: &str = "def f(x):\n    \"\"\"Do it.\n\n    :param x: The x.\n    \"\"\"\n";
+
+const NUMPY_DOC: &str = "def f(x):\n    \"\"\"Do it.\n\n    Parameters\n    ----------\n    x : int\n        The x.\n    \"\"\"\n";
+
+/// The text of the page `build_with` was given.
+fn page_text(out: &lsdocs_plugin_sdk::testing::TestRun) -> String {
+    let (doc, diagnostics) = &out.documents[0];
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    plain_text(&doc.children)
+}
+
+#[test]
+fn default_style_is_sphinx() {
+    assert_eq!(Python.doc_style(), lsdocs_apidoc::DocStyle::Sphinx);
+}
+
+#[tokio::test]
+async fn sphinx_fields_become_a_parameter_section() {
+    let out = build_with(
+        &[("src/m.py", SPHINX_DOC)],
+        json!({"paths": ["src/m.py"]}),
+        ".. py:auto-function:: m.f\n",
+    )
+    .await;
+    let text = page_text(&out);
+    assert!(
+        text.contains("Parameters") && text.contains("The x."),
+        "{text}"
+    );
+    assert!(!text.contains(":param"), "{text}");
+}
+
+#[tokio::test]
+async fn paths_take_syntax_tables() {
+    let files = [("src/num/m.py", NUMPY_DOC), ("src/plain/m.py", NUMPY_DOC)];
+    let page = ".. py:auto-function:: m.f\n";
+    // Numpy by the entry: the section is built; elsewhere it stays text.
+    let numpy = page_text(
+        &build_with(
+            &files,
+            json!({"paths": [{"path": "src/num/m.py", "doc_style": "numpy"}]}),
+            page,
+        )
+        .await,
+    );
+    let sphinx = page_text(&build_with(&files, json!({"paths": ["src/num/m.py"]}), page).await);
+    assert!(
+        numpy.contains("Parameters") && numpy.contains("The x."),
+        "{numpy}"
+    );
+    assert_ne!(numpy, sphinx);
+}
+
+#[test]
+fn nested_entry_is_no_second_package() {
+    let files = [
+        ("src/pkg/__init__.py", "\"\"\"Pkg.\"\"\"\n"),
+        ("src/pkg/legacy/__init__.py", "\"\"\"Old.\"\"\"\n"),
+        ("src/pkg/legacy/old.py", "def g():\n    pass\n"),
+    ];
+    let paths = ["src/pkg", "src/pkg/legacy"];
+    let (items, found, problems) = extract(&files, &paths);
+    assert!(problems.is_empty(), "{problems:?}");
+    let names: Vec<String> = items
+        .iter()
+        .flat_map(Item::walk)
+        .map(|i| i.qualified("."))
+        .collect();
+    assert!(names.contains(&"pkg.legacy.old.g".to_owned()), "{names:?}");
+    assert!(names.iter().all(|n| !n.starts_with("legacy")), "{names:?}");
+    assert_eq!(items.len(), 1);
+    // Each file is read once.
+    let mut sorted = found.clone();
+    sorted.sort();
+    sorted.dedup();
+    assert_eq!(sorted.len(), found.len(), "{found:?}");
+    // The other order, and a spelling that differs.
+    let (items, _, _) = extract(&files, &["./src/pkg/legacy/", "src/pkg"]);
+    assert_eq!(items.len(), 1);
 }

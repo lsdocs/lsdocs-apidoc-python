@@ -28,6 +28,21 @@ takes it too, while `py:auto-constant` takes only those. Roles: `py:func`,
 `py:autoproperty`, `py:autoattribute`, `py:autodata`
 (`py:auto-variable`), `py:autodecorator`.
 
+## Settings
+
+- `paths`: what to document. An entry is a path, or a table
+  `{ path, doc_format, doc_style }` whose syntax keys apply to the files
+  under `path`, over the plugin-wide `doc_format` and `doc_style`. An
+  entry inside a directory another entry names documents nothing new (a
+  `src/pkg/legacy` entry beside `src/pkg` is not a second top-level
+  package); it only overrides the syntax keys there.
+- Default syntax: `doc_format = "rst"` and `doc_style = "sphinx"` (there
+  is no `auto` style). A Google or NumPy project sets `doc_style`,
+  plugin-wide or on a `paths` entry, as a Sphinx project turns on
+  napoleon.
+- Pages are not generated: place items in your pages with the `py:auto-*`
+  directives.
+
 ## The executable
 
 lsdocs has the plugin built in. The `lsdocs-apidoc-python` executable is
