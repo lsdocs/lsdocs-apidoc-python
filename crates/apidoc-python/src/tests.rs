@@ -1,5 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+mod reexports;
+
 use std::path::{Path, PathBuf};
 
 use lsdocs_apidoc::{Item, ItemKind, Visibility};

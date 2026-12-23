@@ -1,16 +1,19 @@
 //! Python source to API items, statically (no code runs), with ruff's
 //! parser.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
 use lsdocs_apidoc::{
     Item, ItemKind, Location, Param, ParamKind, Signature, Visibility, docs_map_of_lines,
 };
 use lsdocs_apidoc_plugin::Run;
+use lsdocs_apidoc_plugin::reexports::{self, Module};
 use lsdocs_plugin_sdk::protocol::{Diagnostic, Severity};
 use ruff_python_ast::{Expr, Parameters, Stmt, StmtClassDef, StmtFunctionDef};
 use ruff_text_size::{Ranged, TextRange};
+
+use crate::imports::{self, All};
 
 /// Values longer than this are cut (`...`) in signatures.
 const MAX_VALUE: usize = 80;
@@ -27,7 +30,8 @@ pub(crate) struct Found {
 /// directory is a package (its `__init__` and every module below it), a
 /// `.py` or `.pyi` file a module. A path inside another one documents
 /// nothing new (it is there for its settings); a repeated one is read
-/// once. Reports progress per file through `run`, and is `Err` once it
+/// once. A module whose name starts with `_` is only read for what others
+/// export of it. Reports progress per file through `run`, and is `Err` once it
 /// is cancelled.
 pub(crate) fn extract(paths: &[String], root: &Path, run: &Run) -> Result<Found, String> {
     let paths = top_level(paths, root);
@@ -36,6 +40,9 @@ pub(crate) fn extract(paths: &[String], root: &Path, run: &Run) -> Result<Found,
         run,
         total: paths.iter().map(|p| count(&root.join(p))).sum(),
         read: 0,
+        modules: Vec::new(),
+        parents: Vec::new(),
+        roots: BTreeMap::new(),
     };
     for path in &paths {
         let full = root.join(path);
@@ -44,13 +51,20 @@ pub(crate) fn extract(paths: &[String], root: &Path, run: &Run) -> Result<Found,
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_default();
         if full.is_dir() {
-            if let Some(item) = package(&full, vec![name], path, &mut walk) {
-                walk.found.items.push(item);
-            }
+            walk.roots
+                .entry(name.clone())
+                .or_insert((full.clone(), path.clone()));
+            package(&full, vec![name], path, None, &mut walk);
         } else if full.is_file() {
-            if let Some(item) = module_file(&full, vec![name], path, ItemKind::Module, &mut walk) {
-                walk.found.items.push(item);
-            }
+            module_file(
+                &full,
+                vec![name],
+                path,
+                ItemKind::Module,
+                true,
+                None,
+                &mut walk,
+            );
         } else {
             walk.found.diagnostics.push(problem(
                 path,
@@ -62,6 +76,41 @@ pub(crate) fn extract(paths: &[String], root: &Path, run: &Run) -> Result<Found,
             return Err("cancelled".into());
         }
     }
+    let mut modules = std::mem::take(&mut walk.modules);
+    reexports::resolve(&mut modules, &imports::Python, &mut |path| {
+        let Some((file, shown, init)) = walk.locate(path) else {
+            walk.miss(path);
+            return None;
+        };
+        if walk.found.files.contains(&shown) {
+            return None; // Read already, and reported.
+        }
+        let kind = if init {
+            ItemKind::Package
+        } else {
+            ItemKind::Module
+        };
+        module_file(&file, path.to_vec(), &shown, kind, false, None, &mut walk)?;
+        walk.modules.pop()
+    });
+    if run.cancelled() {
+        return Err("cancelled".into());
+    }
+    // Each into the package it is in: those in it come after it.
+    let mut members: Vec<Vec<Item>> = modules.iter().map(|_| Vec::new()).collect();
+    // Those only read for others, which have no package here, are last.
+    for (i, (module, parent)) in modules.into_iter().zip(walk.parents).enumerate().rev() {
+        if !module.documented {
+            continue;
+        }
+        let mut item = module.item;
+        item.members.extend(members[i].drain(..).rev());
+        match parent {
+            Some(parent) => members[parent].push(item),
+            None => walk.found.items.push(item),
+        }
+    }
+    walk.found.items.reverse();
     Ok(walk.found)
 }
 
@@ -72,6 +121,64 @@ struct Walk<'a> {
     /// The Python files there are, and how many are read.
     total: usize,
     read: usize,
+    /// The modules read, a package before those in it, and the package
+    /// each is in.
+    modules: Vec<Module>,
+    parents: Vec<Option<usize>>,
+    /// The directories of the top-level packages, with how `paths` writes
+    /// them.
+    roots: BTreeMap<String, (PathBuf, String)>,
+}
+
+impl Walk<'_> {
+    /// Adds a module, and returns its number.
+    fn add(&mut self, module: Module, parent: Option<usize>) -> usize {
+        self.modules.push(module);
+        self.parents.push(parent);
+        self.modules.len() - 1
+    }
+
+    /// Notes where the module at `path`, which is not there, would be: it
+    /// is read once it is. What is in no package is no module.
+    fn miss(&mut self, path: &[String]) {
+        let Some((first, rest)) = path.split_first() else {
+            return;
+        };
+        let Some((stem, within)) = rest.split_last() else {
+            return;
+        };
+        let Some((dir, shown)) = self.roots.get(first) else {
+            return;
+        };
+        if !within.iter().fold(dir.clone(), |d, p| d.join(p)).is_dir() {
+            return;
+        }
+        let within: String = within.iter().map(|p| format!("/{p}")).collect();
+        let files = ["/__init__.pyi", "/__init__.py", ".pyi", ".py"]
+            .map(|end| format!("{shown}{within}/{stem}{end}"));
+        self.found.files.extend(files);
+    }
+
+    /// The source of the module at `path`, how to show it, and whether it
+    /// is a package's.
+    fn locate(&self, path: &[String]) -> Option<(PathBuf, String, bool)> {
+        let (first, rest) = path.split_first()?;
+        let (dir, shown) = self.roots.get(first)?;
+        let shown = |dir: &str, file: &Path| {
+            let name = file.file_name()?.to_string_lossy().into_owned();
+            Some(format!("{shown}{dir}/{name}"))
+        };
+        let dir_of = |parts: &[String]| parts.iter().map(|p| format!("/{p}")).collect::<String>();
+        let package = rest.iter().fold(dir.clone(), |dir, part| dir.join(part));
+        if let Some(init) = module_source(&package, "__init__") {
+            let shown = shown(&dir_of(rest), &init)?;
+            return Some((init, shown, true));
+        }
+        let (stem, within) = rest.split_last()?;
+        let source = module_source(package.parent()?, stem)?;
+        let shown = shown(&dir_of(within), &source)?;
+        Some((source, shown, false))
+    }
 }
 
 /// `paths` without those inside a directory another one names (or
@@ -202,49 +309,81 @@ fn module_source(dir: &Path, stem: &str) -> Option<PathBuf> {
 }
 
 /// A package directory: its `__init__` as the package's own module, and
-/// its modules and subpackages as members.
-fn package(dir: &Path, path: Vec<String>, shown: &str, walk: &mut Walk) -> Option<Item> {
+/// its modules and subpackages. `parent` is the package it is in.
+fn package(
+    dir: &Path,
+    path: Vec<String>,
+    shown: &str,
+    parent: Option<usize>,
+    walk: &mut Walk,
+) -> Option<()> {
     let (init, children) = children(dir);
-    let mut item = match init {
+    let own = match init {
         Some(init) => {
             let shown = format!("{shown}/{}", init.file_name()?.to_string_lossy());
-            module_file(&init, path.clone(), &shown, ItemKind::Package, walk)?
+            module_file(
+                &init,
+                path.clone(),
+                &shown,
+                ItemKind::Package,
+                true,
+                parent,
+                walk,
+            )?
         }
-        None => Item::new(ItemKind::Package, path.clone()),
+        None => {
+            let mut item = Item::new(ItemKind::Package, path.clone());
+            item.construct = Some("module".to_owned());
+            walk.add(
+                Module {
+                    item,
+                    all: None,
+                    whole: None,
+                    documented: true,
+                    imports: Vec::new(),
+                },
+                parent,
+            )
+        }
     };
-    // A package is a module, to Python.
-    item.construct = Some("module".to_owned());
     for child in children {
+        let mut sub = path.clone();
         match child {
             Child::Package(entry, name) => {
-                let shown_entry = format!("{shown}/{name}");
-                let mut sub = path.clone();
+                let shown = format!("{shown}/{name}");
                 sub.push(name);
-                if let Some(child) = package(&entry, sub, &shown_entry, walk) {
-                    item.members.push(child);
-                }
+                package(&entry, sub, &shown, Some(own), walk);
             }
             Child::Module(source, stem) => {
-                let mut sub = path.clone();
                 sub.push(stem);
                 let shown = format!("{shown}/{}", source.file_name()?.to_string_lossy());
-                if let Some(child) = module_file(&source, sub, &shown, ItemKind::Module, walk) {
-                    item.members.push(child);
-                }
+                module_file(
+                    &source,
+                    sub,
+                    &shown,
+                    ItemKind::Module,
+                    true,
+                    Some(own),
+                    walk,
+                );
             }
         }
     }
-    Some(item)
+    Some(())
 }
 
-/// One module file.
+/// Reads one module file, and returns its number among those read.
+/// `documented` is whether it is documented itself, and `parent` the
+/// package it is in.
 fn module_file(
     file: &Path,
     path: Vec<String>,
     shown: &str,
     kind: ItemKind,
+    documented: bool,
+    parent: Option<usize>,
     walk: &mut Walk,
-) -> Option<Item> {
+) -> Option<usize> {
     if walk.run.cancelled() {
         return None;
     }
@@ -281,22 +420,45 @@ fn module_file(
         file: shown,
     };
     let body = &parsed.syntax().body;
+    let init = kind == ItemKind::Package;
     let mut item = Item::new(kind, path.clone());
+    if init {
+        // A package is a module, to Python.
+        item.construct = Some("module".to_owned());
+    }
     cx.set_docs(&mut item, doc_of(body.first()));
     item.location = Some(Location {
         file: shown.to_owned(),
         line: None,
     });
-    let all = dunder_all(body);
+    let all = All::read(body);
     item.members = cx.body(body, &path, Scope::Module);
-    if let Some(all) = all {
+    if let Some(all) = &all {
         for member in &mut item.members {
-            if !all.contains(member.name()) {
+            if !all.open && !all.names.contains(member.name()) {
                 member.visibility = Visibility::Private;
             }
         }
     }
-    Some(item)
+    let imports = imports::Reader {
+        cx: &cx,
+        path: &path,
+        init,
+        stub: file.extension().is_some_and(|e| e == "pyi"),
+        all: all.as_ref(),
+    }
+    .read(body);
+    let all = all.and_then(|all| all.of_star(&imports));
+    Some(walk.add(
+        Module {
+            item,
+            all,
+            whole: None,
+            documented,
+            imports,
+        },
+        parent,
+    ))
 }
 
 /// The line (from 1) of `range`'s start.
@@ -367,38 +529,11 @@ fn lines_of(source: &str, expr: &Expr, value: &str) -> Vec<u32> {
     out
 }
 
-fn string(expr: &Expr) -> Option<String> {
+pub(crate) fn string(expr: &Expr) -> Option<String> {
     match expr {
         Expr::StringLiteral(s) => Some(s.value.to_str().to_owned()),
         _ => None,
     }
-}
-
-/// `__all__ = [...]` (or a tuple) of string literals, if the module has it.
-fn dunder_all(body: &[Stmt]) -> Option<BTreeSet<String>> {
-    for stmt in body {
-        let (targets, value): (Vec<&Expr>, &Expr) = match stmt {
-            Stmt::Assign(a) => (a.targets.iter().collect(), &a.value),
-            Stmt::AnnAssign(a) => match &a.value {
-                Some(value) => (vec![&a.target], value),
-                None => continue,
-            },
-            _ => continue,
-        };
-        if !targets
-            .iter()
-            .any(|t| matches!(t, Expr::Name(n) if n.id.as_str() == "__all__"))
-        {
-            continue;
-        }
-        let elements: &[Expr] = match value {
-            Expr::List(l) => &l.elts,
-            Expr::Tuple(t) => &t.elts,
-            _ => continue,
-        };
-        return Some(elements.iter().filter_map(string).collect());
-    }
-    None
 }
 
 /// What a body belongs to.
@@ -410,14 +545,14 @@ enum Scope {
     Enum,
 }
 
-struct Cx<'a> {
+pub(crate) struct Cx<'a> {
     source: &'a str,
     file: &'a str,
 }
 
 /// The visibility a name has by Python's conventions: `_name` is
 /// private, `__dunder__` public.
-fn visibility(name: &str) -> Visibility {
+pub(crate) fn visibility(name: &str) -> Visibility {
     if name.starts_with('_') && !(name.starts_with("__") && name.ends_with("__")) {
         Visibility::Private
     } else {
@@ -451,7 +586,7 @@ impl Cx<'_> {
         };
     }
 
-    fn location(&self, node: &impl Ranged) -> Option<Location> {
+    pub(crate) fn location(&self, node: &impl Ranged) -> Option<Location> {
         Some(Location {
             file: self.file.to_owned(),
             line: Some(line_of(self.source, node.range())),
