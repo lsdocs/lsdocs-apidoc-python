@@ -106,6 +106,33 @@ fn extract(files: &[(&str, &str)], paths: &[&str]) -> (Vec<Item>, Vec<String>, V
     (found.items, found.files, problems)
 }
 
+#[test]
+fn overloads_keep_each_docstring_for_its_tags() {
+    let over = |ty: &str, doc: &str| format!("@overload\ndef f(x: {ty}):\n    \"\"\"{doc}\"\"\"\n");
+    let head = format!(
+        "from typing import overload\n{}{}",
+        over("int", "Int."),
+        over("str", ":group: a")
+    );
+    // In a stub the first overload stays, ...
+    let (items, _, _) = extract(&[("m.pyi", &head)], &["m.pyi"]);
+    let f = find(&items, "m.f");
+    assert_eq!(f.docs.as_deref(), Some("Int."));
+    assert_eq!(f.overload_docs, [":group: a"]);
+    // ... in a module a documented implementation, ...
+    let all = format!("{head}def f(x):\n    \"\"\"Any.\"\"\"\n");
+    let (items, _, _) = extract(&[("m.py", &all)], &["m.py"]);
+    let f = find(&items, "m.f");
+    assert_eq!(f.docs.as_deref(), Some("Any."));
+    assert_eq!(f.overload_docs, ["Int.", ":group: a"]);
+    // ... and a function defined again is another one.
+    let again = format!("{all}def f(y):\n    \"\"\"New.\"\"\"\n");
+    let (items, _, _) = extract(&[("m.py", &again)], &["m.py"]);
+    let f = find(&items, "m.f");
+    assert_eq!(f.docs.as_deref(), Some("New."));
+    assert!(f.overload_docs.is_empty(), "{:?}", f.overload_docs);
+}
+
 fn find<'a>(items: &'a [Item], path: &str) -> &'a Item {
     items
         .iter()

@@ -1,7 +1,7 @@
 //! Python source to API items, statically (no code runs), with ruff's
 //! parser.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
 use lsdocs_apidoc::{
@@ -461,6 +461,8 @@ impl Cx<'_> {
     /// The items a body defines.
     fn body(&self, body: &[Stmt], path: &[String], scope: Scope) -> Vec<Item> {
         let mut items: Vec<Item> = Vec::new();
+        // The paths whose item is an overload, so far.
+        let mut overloads: HashSet<Vec<String>> = HashSet::new();
         for (i, stmt) in body.iter().enumerate() {
             // A string right after an assignment documents it (Sphinx's
             // attribute docstrings).
@@ -519,12 +521,25 @@ impl Cx<'_> {
                 continue;
             };
             // A later definition replaces an earlier one (overloads in
-            // stubs keep the first, documented one).
-            match items.iter_mut().find(|i| i.path == item.path) {
-                Some(existing)
-                    if is_overload(stmt) || existing.docs.is_some() && item.docs.is_none() => {}
-                Some(existing) => *existing = item,
-                None => items.push(item),
+            // stubs keep the first, documented one). The docstrings of the
+            // other overloads are kept for their group tags.
+            let overload = is_overload(stmt);
+            let path = item.path.clone();
+            match items.iter_mut().find(|i| i.path == path) {
+                Some(existing) if overload => existing.add_overload_docs(item),
+                Some(existing) if existing.docs.is_some() && item.docs.is_none() => {}
+                Some(existing) => {
+                    let replaced = std::mem::replace(existing, item);
+                    if overloads.remove(&path) {
+                        existing.add_overload_docs(replaced);
+                    }
+                }
+                None => {
+                    items.push(item);
+                    if overload {
+                        overloads.insert(path);
+                    }
+                }
             }
         }
         items
