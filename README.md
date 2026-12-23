@@ -43,6 +43,27 @@ takes it too, while `py:auto-constant` takes only those. Roles: `py:func`,
 - Pages are not generated: place items in your pages with the `py:auto-*`
   directives.
 
+## Groups
+
+A line of its own in a docstring tags the item with a group:
+
+```python
+def to_px(mm):
+    """Converts to pixels.
+
+    :group: helpers
+    """
+```
+
+`py:auto-group` places the items of a group on a page. In a module's own
+doc comment it places those among the module's members, so the comment can
+lay them out under its headings; members it places are not listed again.
+The setting `groups` gives items without a tag their groups, by pattern:
+
+```toml
+groups = { helpers = ["shapes.to_*"] }
+```
+
 ## The executable
 
 lsdocs has the plugin built in. The `lsdocs-apidoc-python` executable is
