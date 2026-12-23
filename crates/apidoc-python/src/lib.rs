@@ -39,6 +39,8 @@
 //! - **Docstrings** are reStructuredText in the Sphinx style by default
 //!   (`doc_format = "md"` for Markdown; `doc_style = "google"` or
 //!   `"numpy"` for those sections, plugin-wide or on a `paths` entry).
+//! - **Groups:** `:group: name` on a line of its own in a docstring puts
+//!   the item in a group, which `py:auto-group` places.
 //! - **The `py` domain:** each construct has a describe directive
 //!   (`py:<construct>`, documenting one by hand) and an auto directive
 //!   (`py:auto-<construct>`, placing the generated documentation of the
@@ -61,7 +63,7 @@
 //!   methods.
 //!
 //! Settings: `paths` and those of the framework (`private`, `primary`,
-//! `doc_format`, `doc_style`).
+//! `doc_format`, `doc_style`, `groups`).
 
 mod extract;
 #[cfg(test)]

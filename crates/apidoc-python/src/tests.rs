@@ -420,6 +420,7 @@ fn declares_the_python_vocabulary() {
         .collect();
     directives.extend(
         [
+            "auto-group",
             "current-module",
             "currentmodule",
             "data",
@@ -772,4 +773,22 @@ fn nested_entry_is_no_second_package() {
     // The other order, and a spelling that differs.
     let (items, _, _) = extract(&files, &["./src/pkg/legacy/", "src/pkg"]);
     assert_eq!(items.len(), 1);
+}
+
+#[tokio::test]
+async fn group_tag_is_read_and_removed() {
+    let source = "\"\"\"The module.\"\"\"\n\n\ndef scale(x):\n    \"\"\"Scales it.\n\n    :group: Unit helpers\n    :param x: The x.\n    \"\"\"\n\n\ndef other():\n    \"\"\"Another.\"\"\"\n";
+    let out = build_with(
+        &[("src/m.py", source)],
+        json!({"paths": ["src/m.py"], "groups": {"rest": ["m.oth*"]}}),
+        ".. py:auto-group:: Unit helpers\n",
+    )
+    .await;
+    let text = page_text(&out);
+    assert!(
+        text.contains("Scales it.") && text.contains("The x."),
+        "{text}"
+    );
+    assert!(!text.contains("group") && !text.contains("Unit"), "{text}");
+    assert!(!text.contains("Another."), "{text}");
 }
