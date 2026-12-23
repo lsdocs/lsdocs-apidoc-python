@@ -66,6 +66,7 @@
 //! `doc_format`, `doc_style`, `groups`).
 
 mod extract;
+mod imports;
 #[cfg(test)]
 mod tests;
 
@@ -149,6 +150,10 @@ impl Language for Python {
 
     fn signature(&self, item: &Item) -> String {
         signature(item)
+    }
+
+    fn reexports_are_names(&self) -> bool {
+        true
     }
 
     fn vocabulary(&self) -> Vocabulary {
@@ -341,6 +346,11 @@ pub fn signature(item: &Item) -> String {
             Some(ty) => format!("type {name}{generics} = {ty}"),
             None => format!("type {name}{generics}"),
         },
+        _ if item.reexport_of.is_some() => item
+            .signature
+            .as_ref()
+            .and_then(|s| s.text.clone())
+            .unwrap_or_default(),
         _ => data(""),
     }
 }
