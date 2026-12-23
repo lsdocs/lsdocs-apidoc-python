@@ -526,8 +526,17 @@ impl Cx<'_> {
             let overload = is_overload(stmt);
             let path = item.path.clone();
             match items.iter_mut().find(|i| i.path == path) {
-                Some(existing) if overload => existing.add_overload_docs(item),
-                Some(existing) if existing.docs.is_some() && item.docs.is_none() => {}
+                Some(existing) if overload => {
+                    if overloads.insert(path) {
+                        // After a definition: the function defined again.
+                        *existing = item;
+                    } else {
+                        existing.add_overload_docs(item);
+                    }
+                }
+                Some(existing) if existing.docs.is_some() && item.docs.is_none() => {
+                    overloads.remove(&path);
+                }
                 Some(existing) => {
                     let replaced = std::mem::replace(existing, item);
                     if overloads.remove(&path) {

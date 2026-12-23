@@ -131,6 +131,16 @@ fn overloads_keep_each_docstring_for_its_tags() {
     let f = find(&items, "m.f");
     assert_eq!(f.docs.as_deref(), Some("New."));
     assert!(f.overload_docs.is_empty(), "{:?}", f.overload_docs);
+    // So is one after an implementation without a docstring, ...
+    let again = format!("{head}def f(x): ...\ndef f(y):\n    \"\"\"New.\"\"\"\n");
+    let (items, _, _) = extract(&[("m.py", &again)], &["m.py"]);
+    assert!(find(&items, "m.f").overload_docs.is_empty());
+    // ... and overloads after a plain function.
+    let after = format!("def f(y):\n    \"\"\"Old.\"\"\"\n{all}");
+    let (items, _, _) = extract(&[("m.py", &after)], &["m.py"]);
+    let f = find(&items, "m.f");
+    assert_eq!(f.docs.as_deref(), Some("Any."));
+    assert_eq!(f.overload_docs, ["Int.", ":group: a"]);
 }
 
 fn find<'a>(items: &'a [Item], path: &str) -> &'a Item {
