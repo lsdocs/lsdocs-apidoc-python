@@ -22,8 +22,8 @@
 //!   (`{ path = "src/pkg", doc_style = "numpy" }`) sets the syntax of the
 //!   docstrings under it; an entry inside a directory another names
 //!   documents nothing new. A directory is a package
-//!   (`__init__.py`, its modules and subpackages; names starting with `_`
-//!   are skipped), a `.py` or `.pyi` file a module. A stub (`.pyi`) is read
+//!   (`__init__.py`, its modules and subpackages; those whose names start
+//!   with `_` are only read for what others export of them), a `.py` or `.pyi` file a module. A stub (`.pyi`) is read
 //!   instead of the module next to it.
 //! - **What is documented:** modules, classes (an `Enum` subclass is an
 //!   enum, its assignments variants), functions and methods (async,
@@ -36,6 +36,15 @@
 //! - **Private items:** names starting with `_` (but not `__dunder__`
 //!   ones), names a module's `__all__` leaves out, and undocumented
 //!   special methods. The `private` option shows them.
+//! - **Re-exports:** an item has every public name it is exported as.
+//!   `pkg.Context`, imported in `pkg/__init__.py` from `pkg/_native.pyi`,
+//!   is documented as that; `pkg.Square`, from the public module
+//!   `pkg.shapes`, is `pkg.shapes.Square`, which both names lead to. A
+//!   module exports the imports in its `__all__`; without one, those
+//!   written `import x as x` or `from m import x as x`, and in an
+//!   `__init__.py` those from its own package. A stub without `__all__`
+//!   exports only `x as x` and `from m import *`. What is imported under
+//!   `if TYPE_CHECKING:` is exported by `__all__` or `x as x` only.
 //! - **Docstrings** are reStructuredText in the Sphinx style by default
 //!   (`doc_format = "md"` for Markdown; `doc_style = "google"` or
 //!   `"numpy"` for those sections, plugin-wide or on a `paths` entry).

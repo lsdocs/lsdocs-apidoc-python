@@ -89,9 +89,6 @@ version. It needs nothing besides itself at run time.
   and functions, which `py:auto-exception`, `py:auto-decorator`,
   `py:exc` and `py:func` take.
 
-- Re-exports (`from ._native import Context` in a package's `__init__`)
-  document nothing; Sphinx's autodoc imports the package and would show
-  them.
 - **Native extension modules are not supported.** ruff's parser reads
   source; a compiled module (`.so`, `.pyd`) has none, so only a `.pyi`
   stub beside it is documented, with the stub's docstrings. Its own
@@ -100,6 +97,5 @@ version. It needs nothing besides itself at run time.
 
 ## TODO
 
-- [ ] Re-exports.
 - [ ] Native extension modules: an optional runtime mode (or a plugin in
       Python) if `.pyi` stubs prove not enough.
