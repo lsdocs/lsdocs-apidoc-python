@@ -40,7 +40,9 @@
 //!   `pkg.Context`, imported in `pkg/__init__.py` from `pkg/_native.pyi`,
 //!   is documented as that; `pkg.Square`, from the public module
 //!   `pkg.shapes`, is `pkg.shapes.Square`, which both names lead to. A
-//!   module exports the imports in its `__all__`; without one, those
+//!   module exports the imports in its `__all__` (lists of strings, and
+//!   `_impl.__all__` of a module it imports); without one, or besides
+//!   what cannot be read of it, those
 //!   written `import x as x` or `from m import x as x`, and in an
 //!   `__init__.py` those from its own package. A stub without `__all__`
 //!   exports only `x as x` and `from m import *`. What is imported under

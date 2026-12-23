@@ -182,3 +182,102 @@ fn hidden_items_are_located() {
     assert_eq!((at.file.as_str(), at.line), ("pkg/_impl.py", Some(2)));
     assert!(!f.docs_map.is_empty());
 }
+
+/// `__all__` may hold that of another module, or what is not read.
+#[test]
+fn all_with_that_of_other_modules() {
+    let files = |init: &'static str| {
+        [
+            ("pkg/__init__.py", init),
+            (
+                "pkg/_s.py",
+                "__all__ = [\"f\", \"__version__\"]\n__version__ = \"1\"\ndef f(): ...\ndef g(): ...\n",
+            ),
+            (
+                "pkg/_t.py",
+                "__version__ = \"2\"\ndef h(): ...\ndef i(): ...\n",
+            ),
+        ]
+    };
+    const HEAD: &str = "from . import _s\nfrom ._s import *\nfrom ._t import h, i\nx = 1\ny = 2\n";
+    for (n, all) in [
+        "__all__ = [\"x\"]\n__all__ += _s.__all__\n",
+        "__all__ = [\"x\"] + _s.__all__\n",
+        "__all__ = (\"x\", *_s.__all__)\n",
+        "__all__ = [\"x\"]\n__all__.extend(_s.__all__)\n",
+        "__all__ = []\nif True:\n    __all__.append(\"x\")\n__all__.extend([*_s.__all__])\n",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let init: &'static str = Box::leak(format!("{HEAD}{all}").into_boxed_str());
+        let (items, _, _) = extract(&format!("others-{n}"), &files(init));
+        assert_eq!(items, ["pkg", "pkg.x", "pkg.__version__", "pkg.f"], "{all}");
+    }
+    let init: &'static str =
+        Box::leak(format!("{HEAD}__all__ = [\"x\"] + names()\n").into_boxed_str());
+    let (items, _, _) = extract("others-unread", &files(init));
+    assert_eq!(
+        items,
+        [
+            "pkg",
+            "pkg.x",
+            "pkg.y",
+            "pkg.h",
+            "pkg.i",
+            "pkg.__version__",
+            "pkg.f"
+        ]
+    );
+}
+
+/// `*` leaves out what starts with `_`, dunder names too.
+#[test]
+fn star_leaves_dunder_names() {
+    let (items, _, _) = extract(
+        "dunder",
+        &[
+            ("pkg/__init__.py", "from ._version import *\n"),
+            ("pkg/_version.py", "__version__ = \"1\"\nmajor = 1\n"),
+        ],
+    );
+    assert_eq!(items, ["pkg", "pkg.major"]);
+}
+
+/// A file that is not there may be later; an item is no file.
+#[test]
+fn missing_modules_are_looked_for() {
+    let (_, files, _) = extract(
+        "missing",
+        &[
+            (
+                "pkg/__init__.py",
+                "from ._y import g\nfrom ._impl import f\n",
+            ),
+            ("pkg/_impl.py", "def f(): ...\n"),
+        ],
+    );
+    assert_eq!(
+        files,
+        [
+            "pkg/__init__.py",
+            "pkg/_impl.py",
+            "pkg/_y/__init__.pyi",
+            "pkg/_y/__init__.py",
+            "pkg/_y.pyi",
+            "pkg/_y.py"
+        ]
+    );
+}
+
+#[test]
+fn problems_are_reported_once() {
+    let (_, _, problems) = extract(
+        "problems",
+        &[
+            ("pkg/__init__.py", "from .a import f\n"),
+            ("pkg/a.py", "def f(:\n"),
+        ],
+    );
+    assert_eq!(problems.len(), 1, "{problems:?}");
+}

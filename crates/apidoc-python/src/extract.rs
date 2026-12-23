@@ -13,7 +13,7 @@ use lsdocs_plugin_sdk::protocol::{Diagnostic, Severity};
 use ruff_python_ast::{Expr, Parameters, Stmt, StmtClassDef, StmtFunctionDef};
 use ruff_text_size::{Ranged, TextRange};
 
-use crate::imports;
+use crate::imports::{self, All};
 
 /// Values longer than this are cut (`...`) in signatures.
 const MAX_VALUE: usize = 80;
@@ -78,7 +78,13 @@ pub(crate) fn extract(paths: &[String], root: &Path, run: &Run) -> Result<Found,
     }
     let mut modules = std::mem::take(&mut walk.modules);
     reexports::resolve(&mut modules, &imports::Python, &mut |path| {
-        let (file, shown, init) = walk.locate(path)?;
+        let Some((file, shown, init)) = walk.locate(path) else {
+            walk.miss(path);
+            return None;
+        };
+        if walk.found.files.contains(&shown) {
+            return None; // Read already, and reported.
+        }
         let kind = if init {
             ItemKind::Package
         } else {
@@ -130,6 +136,27 @@ impl Walk<'_> {
         self.modules.push(module);
         self.parents.push(parent);
         self.modules.len() - 1
+    }
+
+    /// Notes where the module at `path`, which is not there, would be: it
+    /// is read once it is. What is in no package is no module.
+    fn miss(&mut self, path: &[String]) {
+        let Some((first, rest)) = path.split_first() else {
+            return;
+        };
+        let Some((stem, within)) = rest.split_last() else {
+            return;
+        };
+        let Some((dir, shown)) = self.roots.get(first) else {
+            return;
+        };
+        if !within.iter().fold(dir.clone(), |d, p| d.join(p)).is_dir() {
+            return;
+        }
+        let within: String = within.iter().map(|p| format!("/{p}")).collect();
+        let files = ["/__init__.pyi", "/__init__.py", ".pyi", ".py"]
+            .map(|end| format!("{shown}{within}/{stem}{end}"));
+        self.found.files.extend(files);
     }
 
     /// The source of the module at `path`, how to show it, and whether it
@@ -310,6 +337,8 @@ fn package(
             walk.add(
                 Module {
                     item,
+                    all: None,
+                    whole: None,
                     documented: true,
                     imports: Vec::new(),
                 },
@@ -402,11 +431,11 @@ fn module_file(
         file: shown.to_owned(),
         line: None,
     });
-    let all = dunder_all(body);
+    let all = All::read(body);
     item.members = cx.body(body, &path, Scope::Module);
     if let Some(all) = &all {
         for member in &mut item.members {
-            if !all.contains(member.name()) {
+            if !all.open && !all.names.contains(member.name()) {
                 member.visibility = Visibility::Private;
             }
         }
@@ -419,9 +448,12 @@ fn module_file(
         all: all.as_ref(),
     }
     .read(body);
+    let all = all.and_then(|all| all.of_star(&imports));
     Some(walk.add(
         Module {
             item,
+            all,
+            whole: None,
             documented,
             imports,
         },
@@ -497,41 +529,11 @@ fn lines_of(source: &str, expr: &Expr, value: &str) -> Vec<u32> {
     out
 }
 
-fn string(expr: &Expr) -> Option<String> {
+pub(crate) fn string(expr: &Expr) -> Option<String> {
     match expr {
         Expr::StringLiteral(s) => Some(s.value.to_str().to_owned()),
         _ => None,
     }
-}
-
-/// `__all__ = [...]` (or a tuple) of string literals, if the module has it,
-/// with what `__all__ += [...]` adds.
-fn dunder_all(body: &[Stmt]) -> Option<BTreeSet<String>> {
-    let is_all = |target: &Expr| matches!(target, Expr::Name(n) if n.id.as_str() == "__all__");
-    let mut all: Option<BTreeSet<String>> = None;
-    for stmt in body {
-        let (value, adds) = match stmt {
-            Stmt::Assign(a) if a.targets.iter().any(is_all) => (&*a.value, false),
-            Stmt::AnnAssign(a) if is_all(&a.target) => match &a.value {
-                Some(value) => (&**value, false),
-                None => continue,
-            },
-            Stmt::AugAssign(a) if is_all(&a.target) => (&*a.value, true),
-            _ => continue,
-        };
-        let elements: &[Expr] = match value {
-            Expr::List(l) => &l.elts,
-            Expr::Tuple(t) => &t.elts,
-            _ => continue,
-        };
-        let names = elements.iter().filter_map(string);
-        match &mut all {
-            Some(all) if adds => all.extend(names),
-            None if !adds => all = Some(names.collect()),
-            _ => {}
-        }
-    }
-    all
 }
 
 /// What a body belongs to.

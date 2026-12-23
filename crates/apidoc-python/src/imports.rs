@@ -5,9 +5,149 @@ use std::collections::BTreeSet;
 
 use lsdocs_apidoc::{Item, Visibility};
 use lsdocs_apidoc_plugin::reexports::{Import, Reexports};
-use ruff_python_ast::{Expr, Stmt, StmtImportFrom};
+use ruff_python_ast::{Expr, Operator, Stmt, StmtImportFrom};
 
-use crate::extract::{Cx, visibility};
+use crate::extract::{Cx, string, visibility};
+
+/// A module's `__all__`.
+#[derive(Debug, Default)]
+pub(crate) struct All {
+    /// The names it has.
+    pub names: BTreeSet<String>,
+    /// The modules whose `__all__` it has too, by their names here.
+    others: BTreeSet<String>,
+    /// Whether it has more, that cannot be read: what the conventions
+    /// export is then exported too.
+    pub open: bool,
+}
+
+impl All {
+    /// The one of the module `body`: `__all__ = [...]` (or a tuple), with
+    /// what `+=`, `extend` and `append` add.
+    pub fn read(body: &[Stmt]) -> Option<Self> {
+        let mut all = None;
+        Self::read_in(body, &mut all);
+        all
+    }
+
+    fn read_in(body: &[Stmt], out: &mut Option<Self>) {
+        for stmt in body {
+            match stmt {
+                Stmt::Assign(a) if a.targets.iter().any(is_all) => {
+                    let mut all = Self::default();
+                    all.add(&a.value);
+                    *out = Some(all);
+                }
+                Stmt::AnnAssign(a) if is_all(&a.target) => {
+                    if let Some(value) = &a.value {
+                        let mut all = Self::default();
+                        all.add(value);
+                        *out = Some(all);
+                    }
+                }
+                Stmt::AugAssign(a) if is_all(&a.target) => {
+                    out.get_or_insert_default().add(&a.value);
+                }
+                Stmt::Expr(e) => {
+                    let Expr::Call(call) = &*e.value else {
+                        continue;
+                    };
+                    let Expr::Attribute(method) = &*call.func else {
+                        continue;
+                    };
+                    let [value] = &*call.arguments.args else {
+                        continue;
+                    };
+                    if !is_all(&method.value) {
+                        continue;
+                    }
+                    let all = out.get_or_insert_default();
+                    match (method.attr.as_str(), string(value)) {
+                        ("append", Some(name)) => {
+                            all.names.insert(name);
+                        }
+                        ("extend", _) => all.add(value),
+                        ("append", None) => all.open = true,
+                        _ => {}
+                    }
+                }
+                Stmt::If(i) => {
+                    Self::read_in(&i.body, out);
+                    for clause in &i.elif_else_clauses {
+                        Self::read_in(&clause.body, out);
+                    }
+                }
+                Stmt::Try(t) => {
+                    Self::read_in(&t.body, out);
+                    Self::read_in(&t.orelse, out);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Adds the names of `value`, a list of them.
+    fn add(&mut self, value: &Expr) {
+        let elements: &[Expr] = match value {
+            Expr::List(l) => &l.elts,
+            Expr::Tuple(t) => &t.elts,
+            Expr::BinOp(b) if b.op == Operator::Add => {
+                self.add(&b.left);
+                self.add(&b.right);
+                return;
+            }
+            Expr::Attribute(a) if a.attr.as_str() == "__all__" => {
+                match &*a.value {
+                    Expr::Name(n) => {
+                        self.others.insert(n.id.as_str().to_owned());
+                    }
+                    Expr::Attribute(module) => {
+                        self.others.insert(module.attr.as_str().to_owned());
+                    }
+                    _ => self.open = true,
+                }
+                return;
+            }
+            Expr::Name(_) if is_all(value) => return,
+            _ => {
+                self.open = true;
+                return;
+            }
+        };
+        for element in elements {
+            match element {
+                Expr::Starred(s) => self.add(&s.value),
+                _ => match string(element) {
+                    Some(name) => {
+                        self.names.insert(name);
+                    }
+                    None => self.open = true,
+                },
+            }
+        }
+    }
+
+    /// The names `*` takes, if they are known: `None` for one with those
+    /// of other modules.
+    pub fn of_star(self, imports: &[Import]) -> Option<BTreeSet<String>> {
+        let mut names = self.names;
+        if self.open {
+            return None;
+        }
+        if !self.others.is_empty() {
+            if imports.iter().any(|i| i.exported && i.name.is_none()) {
+                return None;
+            }
+            let exported = imports.iter().filter(|i| i.exported);
+            names.extend(exported.filter_map(|i| i.name.clone()));
+        }
+        Some(names)
+    }
+}
+
+fn is_all(target: &Expr) -> bool {
+    matches!(target, Expr::Name(n) if n.id.as_str() == "__all__")
+}
 
 /// The module whose imports are read.
 pub(crate) struct Reader<'a> {
@@ -19,7 +159,7 @@ pub(crate) struct Reader<'a> {
     /// Whether it is a stub (`.pyi`).
     pub stub: bool,
     /// Its `__all__`.
-    pub all: Option<&'a BTreeSet<String>>,
+    pub all: Option<&'a All>,
 }
 
 impl Reader<'_> {
@@ -30,10 +170,33 @@ impl Reader<'_> {
         let Some(all) = self.all else {
             return out;
         };
+        // Those of the modules whose `__all__` it has.
+        let modules: Vec<Vec<String>> = out
+            .iter()
+            .filter_map(|import| {
+                let mut module = import.from.clone();
+                let name = match (&import.name, &import.item) {
+                    (Some(name), Some(item)) => {
+                        module.push(item.clone());
+                        name
+                    }
+                    (Some(name), None) => name,
+                    (None, _) => module.last()?,
+                };
+                all.others.contains(name).then_some(module)
+            })
+            .collect();
+        for import in &mut out {
+            let public = import
+                .name
+                .as_ref()
+                .is_none_or(|name| visibility(name) == Visibility::Public);
+            import.exported |= public && modules.contains(&import.from);
+        }
         // What `__all__` has of `from x import *`.
         let mut named = Vec::new();
         for import in out.iter().filter(|i| i.name.is_none()) {
-            for name in all {
+            for name in &all.names {
                 if !out.iter().any(|i| i.name.as_ref() == Some(name)) {
                     named.push(Import {
                         name: Some(name.clone()),
@@ -110,7 +273,8 @@ impl Reader<'_> {
             if item == "*" {
                 out.push(Import {
                     name: None,
-                    exported: self.all.is_none() && (self.stub || self.own(&from) && !typing),
+                    exported: self.all.is_none_or(|all| all.open)
+                        && (self.stub || self.own(&from) && !typing),
                     written: from.join("."),
                     from: from.clone(),
                     item: None,
@@ -136,7 +300,12 @@ impl Reader<'_> {
     /// `written` is the name before `as`, if there is one.
     fn exports(&self, name: &str, written: Option<&str>, from: &[String], typing: bool) -> bool {
         if let Some(all) = self.all {
-            return all.contains(name);
+            if all.names.contains(name) {
+                return true;
+            }
+            if !all.open {
+                return false;
+            }
         }
         visibility(name) == Visibility::Public
             && (written == Some(name) || !self.stub && !typing && self.own(from))
@@ -183,6 +352,6 @@ impl Reexports for Python {
     }
 
     fn in_all(&self, name: &str) -> bool {
-        visibility(name) == Visibility::Public
+        !name.starts_with('_')
     }
 }
