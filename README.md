@@ -45,7 +45,7 @@ takes it too, while `py:auto-constant` takes only those. Roles: `py:func`,
 
 ## Groups
 
-A docstring tags its item with a group:
+A line of its own in a docstring tags the item with a group:
 
 ```python
 def to_px(mm):

@@ -781,7 +781,7 @@ async fn group_tag_is_read_and_removed() {
     let out = build_with(
         &[("src/m.py", source)],
         json!({"paths": ["src/m.py"], "groups": {"rest": ["m.oth*"]}}),
-        ".. py:auto-group:: Unit helpers\n",
+        ".. py:auto-group:: Unit helpers\n\nBy pattern:\n\n.. py:auto-group:: rest\n",
     )
     .await;
     let text = page_text(&out);
@@ -790,5 +790,8 @@ async fn group_tag_is_read_and_removed() {
         "{text}"
     );
     assert!(!text.contains("group") && !text.contains("Unit"), "{text}");
-    assert!(!text.contains("Another."), "{text}");
+    let (tagged, by_pattern) = text.split_once("By pattern:").unwrap();
+    assert!(!tagged.contains("Another."), "{text}");
+    assert!(by_pattern.contains("Another."), "{text}");
+    assert!(!by_pattern.contains("Scales it."), "{text}");
 }
