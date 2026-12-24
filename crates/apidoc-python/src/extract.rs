@@ -146,13 +146,19 @@ impl Walk<'_> {
     }
 
     /// Notes where the module at `path`, which is not there, would be: it
-    /// is read once it is. What is in a module, or in what is not there
-    /// either, is an item.
+    /// is read once it is. What is in a module, or in what was looked for
+    /// and has no directory either, is an item.
     fn miss(&mut self, path: &[String]) {
         if let Some((_, within)) = path.split_last() {
             let is_file = matches!(self.locate(within), Some((_, _, false)));
+            let dir = within.split_first().and_then(|(first, rest)| {
+                let (dir, _) = self.roots.get(first)?;
+                Some(rest.iter().fold(dir.clone(), |dir, part| dir.join(part)))
+            });
+            let is_dir = dir.is_some_and(|dir| dir.is_dir());
             let first = self.sources(within).into_iter().next();
-            if is_file || first.is_some_and(|f| self.found.files.contains(&f)) {
+            let missed = first.is_some_and(|f| self.found.files.contains(&f));
+            if is_file || missed && !is_dir {
                 return;
             }
         }

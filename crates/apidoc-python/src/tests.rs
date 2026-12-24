@@ -873,8 +873,10 @@ fn looks_for_better_sources() {
         &[
             (
                 "geo/__init__.py",
-                "from ._in.x import a\nfrom ._no.way import b\nfrom ._st import c\n",
+                "from ._in.x import a\nfrom ._no.way import b\nfrom ._st import c\nfrom ._ns import x\nfrom ._pk import y\n",
             ),
+            ("geo/_ns/data.txt", ""),
+            ("geo/_pk/__init__.pyi", ""),
             ("geo/_in/x.py", "def a(): ...\n"),
             ("geo/_st.pyi", "def c(): ...\n"),
         ],
@@ -891,6 +893,8 @@ fn looks_for_better_sources() {
         "geo/_no/way.py",
         "geo/_st/__init__.py",
         "geo/_st.pyi",
+        "geo/_ns/x.py",
+        "geo/_pk/y.py",
     ] {
         assert!(all.iter().any(|f| f == file), "no {file} in {all:?}");
     }
