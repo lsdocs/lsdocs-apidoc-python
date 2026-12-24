@@ -88,7 +88,12 @@ fn all_says_what_is_exported() {
         ]
     );
     assert_eq!(problems, Vec::<String>::new());
+    // Without what would be read in place of one: only two files are of a
+    // package.
+    let of_package = ["pkg/__init__.py", "pkg/_tools/__init__.py"];
     let mut files = files;
+    files.retain(|f| !f.ends_with(".pyi"));
+    files.retain(|f| !f.ends_with("/__init__.py") || of_package.contains(&&**f));
     files.sort();
     assert_eq!(
         files,
@@ -268,6 +273,9 @@ fn missing_modules_are_looked_for() {
             "pkg/_y.pyi",
             "pkg/_y.py",
             "pkg",
+            "pkg/_impl/__init__.pyi",
+            "pkg/_impl/__init__.py",
+            "pkg/_impl.pyi",
         ]
     );
 }

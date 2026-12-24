@@ -863,6 +863,41 @@ fn looks_for_new_files() {
     );
 }
 
+/// What would be read in place of a module that is only read for others:
+/// the package of its name, and its stub. One in a directory that is not
+/// there is looked for too.
+#[test]
+fn looks_for_better_sources() {
+    let dir = site(
+        "better",
+        &[
+            (
+                "geo/__init__.py",
+                "from ._in.x import a\nfrom ._no.way import b\nfrom ._st import c\n",
+            ),
+            ("geo/_in/x.py", "def a(): ...\n"),
+            ("geo/_st.pyi", "def c(): ...\n"),
+        ],
+    );
+    let found = super::extract::extract(&["geo".to_owned()], &dir, &Run::detached()).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    let all = [found.files, found.looked_for].concat();
+    for file in [
+        "geo/_in/x/__init__.pyi",
+        "geo/_in/x/__init__.py",
+        "geo/_in/x.pyi",
+        "geo/_in/x.py",
+        "geo/_no/way.pyi",
+        "geo/_no/way.py",
+        "geo/_st/__init__.py",
+        "geo/_st.pyi",
+    ] {
+        assert!(all.iter().any(|f| f == file), "no {file} in {all:?}");
+    }
+    // The stub is read, whatever is beside it.
+    assert!(!all.iter().any(|f| f == "geo/_st.py"), "{all:?}");
+}
+
 #[tokio::test]
 async fn generates_pages() {
     let files = [

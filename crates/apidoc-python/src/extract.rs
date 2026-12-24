@@ -89,6 +89,9 @@ pub(crate) fn extract(paths: &[String], root: &Path, run: &Run) -> Result<Found,
         if walk.found.files.contains(&shown) {
             return None; // Read already, and reported.
         }
+        let sources = walk.sources(path);
+        let better = sources.into_iter().take_while(|s| *s != shown);
+        walk.found.looked_for.extend(better);
         let kind = if init {
             ItemKind::Package
         } else {
@@ -143,24 +146,36 @@ impl Walk<'_> {
     }
 
     /// Notes where the module at `path`, which is not there, would be: it
-    /// is read once it is. What is in no package is no module.
+    /// is read once it is. What is in a module, or in what is not there
+    /// either, is an item.
     fn miss(&mut self, path: &[String]) {
+        if let Some((_, within)) = path.split_last() {
+            let is_file = matches!(self.locate(within), Some((_, _, false)));
+            let first = self.sources(within).into_iter().next();
+            if is_file || first.is_some_and(|f| self.found.files.contains(&f)) {
+                return;
+            }
+        }
+        let sources = self.sources(path);
+        self.found.files.extend(sources);
+    }
+
+    /// The files the module at `path` may be, the first of which there is
+    /// being the one. What is in no package of `paths` is none.
+    fn sources(&self, path: &[String]) -> Vec<String> {
         let Some((first, rest)) = path.split_first() else {
-            return;
+            return Vec::new();
         };
         let Some((stem, within)) = rest.split_last() else {
-            return;
+            return Vec::new();
         };
-        let Some((dir, shown)) = self.roots.get(first) else {
-            return;
+        let Some((_, shown)) = self.roots.get(first) else {
+            return Vec::new();
         };
-        if !within.iter().fold(dir.clone(), |d, p| d.join(p)).is_dir() {
-            return;
-        }
         let within: String = within.iter().map(|p| format!("/{p}")).collect();
-        let files = ["/__init__.pyi", "/__init__.py", ".pyi", ".py"]
-            .map(|end| format!("{shown}{within}/{stem}{end}"));
-        self.found.files.extend(files);
+        ["/__init__.pyi", "/__init__.py", ".pyi", ".py"]
+            .map(|end| format!("{shown}{within}/{stem}{end}"))
+            .to_vec()
     }
 
     /// The source of the module at `path`, how to show it, and whether it
