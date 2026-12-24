@@ -74,7 +74,7 @@
 //!   methods.
 //!
 //! Settings: `paths` and those of the framework (`private`, `primary`,
-//! `doc_format`, `doc_style`, `groups`).
+//! `doc_format`, `doc_style`, `groups`, `auto_directive_defaults`).
 
 mod extract;
 mod imports;
