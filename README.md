@@ -102,15 +102,20 @@ paths = ["src/shapes"]
 root = "api"             # required: the directory of the pages
 split = "class"          # a page per module (default), class or item
 markup = "md"            # of the built-in templates, or "rst"
-templates = "templates"  # a directory of your own Jinja templates
-exclude = ["shapes.internal.**"]
+# templates = "templates"  # a directory of your own Jinja templates
+exclude = ["shapes.internal"]
 ```
 
-The module `shapes.util` is on `api/shapes/util/index`, and with
-`split = "class"` the class `shapes.Circle` on `api/shapes/Circle`. A template places items
-with the auto directives: `{{ auto(item) }}`. A page you write at the path
-of a generated one takes its place, and links to an item go to the written
-page that places it.
+The module `shapes.util` is on `api/shapes/util/index`, and with `split =
+"class"` the class `shapes.Circle` on `api/shapes/Circle`.
+
+A template places items with the auto directives, `{{ auto(item) }}`; yours
+are files named for what a page is about, such as `module.md.jinja`,
+`class.md.jinja` or `item.md.jinja`. A pattern in `exclude` that fits a
+module leaves out the pages below it too.
+
+A page you write at the path of a generated one takes its place, and links
+to an item go to the written page that places it.
 
 ## The executable
 
