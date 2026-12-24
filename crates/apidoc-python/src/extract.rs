@@ -692,9 +692,8 @@ impl Cx<'_> {
             let Some(item) = made else {
                 continue;
             };
-            // A later definition replaces an earlier one (overloads in
-            // stubs keep the first, documented one). The docstrings of the
-            // other overloads are kept for their group tags.
+            // A later definition replaces an earlier one, but overloads are
+            // one item, which their implementation introduces.
             let overload = is_overload(stmt);
             let path = item.path.clone();
             match items.iter_mut().find(|i| i.path == path) {
@@ -703,18 +702,20 @@ impl Cx<'_> {
                         // After a definition: the function defined again.
                         *existing = item;
                     } else {
-                        existing.add_overload_docs(item);
+                        existing.add_overload(item);
                     }
                 }
-                Some(existing) if existing.docs.is_some() && item.docs.is_none() => {
-                    overloads.remove(&path);
+                Some(existing) if overloads.remove(&path) && item.kind.is_callable() => {
+                    let mut declared = std::mem::replace(existing, item);
+                    existing.signature = None;
+                    existing.overloads = if declared.overloads.is_empty() {
+                        vec![declared]
+                    } else {
+                        std::mem::take(&mut declared.overloads)
+                    };
                 }
-                Some(existing) => {
-                    let replaced = std::mem::replace(existing, item);
-                    if overloads.remove(&path) {
-                        existing.add_overload_docs(replaced);
-                    }
-                }
+                Some(existing) if existing.docs.is_some() && item.docs.is_none() => {}
+                Some(existing) => *existing = item,
                 None => {
                     items.push(item);
                     if overload {
@@ -876,7 +877,7 @@ impl Cx<'_> {
         let mut members = self.body(&c.body, &item.path, scope);
         // The constructor's parameters are the class's signature, and its
         // `self.x: T` assignments (documented ones too) its fields.
-        let init = c.body.iter().find_map(|s| match s {
+        let init = c.body.iter().rev().find_map(|s| match s {
             Stmt::FunctionDef(f) if f.name.as_str() == "__init__" => Some(f),
             _ => None,
         });
@@ -928,18 +929,35 @@ impl Cx<'_> {
                 members.push(field);
             }
         }
+        let constructor = members.iter().position(|m| m.name() == "__init__");
+        if let Some(constructor) = constructor.map(|at| members.remove(at))
+            && !constructor.overloads.is_empty()
+        {
+            // The implementation's docstring was taken for the class's.
+            let generics = item.signature.take().map(|s| s.generics);
+            let generics = generics.unwrap_or_default();
+            for mut overload in constructor.overloads {
+                overload.bases.clone_from(&item.bases);
+                overload.visibility = item.visibility;
+                if let Some(signature) = &mut overload.signature {
+                    signature.generics.clone_from(&generics);
+                    signature.params.retain(|p| p.kind != ParamKind::Receiver);
+                    signature.returns = None;
+                }
+                item.overloads.push(overload);
+            }
+        }
         if !generics.is_empty() {
             item.signature = Some(Signature {
                 generics,
                 ..Signature::default()
             });
         }
-        // `__init__` is the class's signature; other special methods are
-        // private unless documented.
-        members.retain(|m| m.name() != "__init__");
+        // Other special methods are private unless documented.
         for member in &mut members {
             let name = member.name().to_owned();
-            if name.starts_with("__") && name.ends_with("__") && member.docs.is_none() {
+            let documented = member.declarations().any(|one| one.docs.is_some());
+            if name.starts_with("__") && name.ends_with("__") && !documented {
                 member.visibility = Visibility::Private;
             }
         }

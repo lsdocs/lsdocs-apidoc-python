@@ -108,41 +108,101 @@ fn extract(files: &[(&str, &str)], paths: &[&str]) -> (Vec<Item>, Vec<String>, V
     (found.items, found.files, problems)
 }
 
+/// The signature and docstring of each overload of `item`.
+fn overloads(item: &Item) -> Vec<(String, Option<&str>)> {
+    let shown = |o: &Item| {
+        let mut o = o.clone();
+        o.path.clone_from(&item.path);
+        o.kind = item.kind.clone();
+        super::signature(&o)
+    };
+    item.overloads
+        .iter()
+        .map(|o| (shown(o), o.docs.as_deref()))
+        .collect()
+}
+
 #[test]
-fn overloads_keep_each_docstring_for_its_tags() {
+fn overloads_have_their_signatures_and_docstrings() {
     let over = |ty: &str, doc: &str| format!("@overload\ndef f(x: {ty}):\n    \"\"\"{doc}\"\"\"\n");
     let head = format!(
         "from typing import overload\n{}{}",
         over("int", "Int."),
-        over("str", ":group: a")
+        over("str", "Str.")
     );
-    // In a stub the first overload stays, ...
+    let each = [
+        ("f(x: int)".to_owned(), Some("Int.")),
+        ("f(x: str)".to_owned(), Some("Str.")),
+    ];
+    // In a stub that is all, ...
     let (items, _, _) = extract(&[("m.pyi", &head)], &["m.pyi"]);
     let f = find(&items, "m.f");
-    assert_eq!(f.docs.as_deref(), Some("Int."));
-    assert_eq!(f.overload_docs, [":group: a"]);
-    // ... in a module a documented implementation, ...
+    assert_eq!((f.docs.as_deref(), &f.signature), (None, &None));
+    assert_eq!(overloads(f), each);
+    // ... in a module the implementation introduces them, ...
     let all = format!("{head}def f(x):\n    \"\"\"Any.\"\"\"\n");
     let (items, _, _) = extract(&[("m.py", &all)], &["m.py"]);
     let f = find(&items, "m.f");
-    assert_eq!(f.docs.as_deref(), Some("Any."));
-    assert_eq!(f.overload_docs, ["Int.", ":group: a"]);
-    // ... and a function defined again is another one.
-    let again = format!("{all}def f(y):\n    \"\"\"New.\"\"\"\n");
-    let (items, _, _) = extract(&[("m.py", &again)], &["m.py"]);
+    assert_eq!((f.docs.as_deref(), &f.signature), (Some("Any."), &None));
+    assert!(!f.docs_map.is_empty());
+    assert_eq!(overloads(f), each);
+    // ... also of only one, or without a docstring, ...
+    let one = format!("{}def f(x):\n    \"\"\"Any.\"\"\"\n", over("int", "Int."));
+    let (items, _, _) = extract(&[("m.py", &one)], &["m.py"]);
     let f = find(&items, "m.f");
-    assert_eq!(f.docs.as_deref(), Some("New."));
-    assert!(f.overload_docs.is_empty(), "{:?}", f.overload_docs);
-    // So is one after an implementation without a docstring, ...
-    let again = format!("{head}def f(x): ...\ndef f(y):\n    \"\"\"New.\"\"\"\n");
-    let (items, _, _) = extract(&[("m.py", &again)], &["m.py"]);
-    assert!(find(&items, "m.f").overload_docs.is_empty());
-    // ... and overloads after a plain function.
+    assert_eq!(f.docs.as_deref(), Some("Any."));
+    assert_eq!(overloads(f), each[..1]);
+    let bare = format!("{head}def f(x): ...\n");
+    let (items, _, _) = extract(&[("m.py", &bare)], &["m.py"]);
+    let f = find(&items, "m.f");
+    assert_eq!((f.docs.as_deref(), &f.signature), (None, &None));
+    assert_eq!(overloads(f), each);
+    // ... and a function defined again is another one.
+    for again in [&all, &bare] {
+        let again = format!("{again}def f(y):\n    \"\"\"New.\"\"\"\n");
+        let (items, _, _) = extract(&[("m.py", &again)], &["m.py"]);
+        let f = find(&items, "m.f");
+        assert_eq!(f.docs.as_deref(), Some("New."));
+        assert!(f.overloads.is_empty() && f.signature.is_some());
+    }
+    // So are overloads after a plain function.
     let after = format!("def f(y):\n    \"\"\"Old.\"\"\"\n{all}");
     let (items, _, _) = extract(&[("m.py", &after)], &["m.py"]);
     let f = find(&items, "m.f");
     assert_eq!(f.docs.as_deref(), Some("Any."));
-    assert_eq!(f.overload_docs, ["Int.", ":group: a"]);
+    assert_eq!(overloads(f), each);
+}
+
+/// A class has the signatures of its constructor, and the attributes of
+/// its implementation.
+#[test]
+fn overloaded_constructors_are_the_classes_overloads() {
+    let init = |ty: &str, doc: &str| {
+        format!(
+            "    @overload\n    def __init__(self, x: {ty}) -> None:\n        \"\"\"{doc}\"\"\"\n"
+        )
+    };
+    let text = |docs: &str| {
+        format!(
+            "class K(Base):\n    {docs}\n{}{}    def __init__(self, x) -> None:\n        \"\"\"Any.\"\"\"\n        self.x: int = x\n",
+            init("int", "Int."),
+            init("str", "Str.")
+        )
+    };
+    for (docs, introduction) in [("\"\"\"The class.\"\"\"", "The class."), ("y: int", "Any.")] {
+        let (items, _, _) = extract(&[("m.py", &text(docs))], &["m.py"]);
+        let k = find(&items, "m.K");
+        assert_eq!(k.docs.as_deref(), Some(introduction));
+        assert_eq!(
+            overloads(k),
+            [
+                ("class K(x: int)".to_owned(), Some("Int.")),
+                ("class K(x: str)".to_owned(), Some("Str.")),
+            ]
+        );
+        find(&items, "m.K.x");
+        assert!(k.members.iter().all(|m| m.name() != "__init__"));
+    }
 }
 
 fn find<'a>(items: &'a [Item], path: &str) -> &'a Item {
@@ -286,12 +346,18 @@ fn extracts_packages_modules_and_members() {
         find(&items, "shapes.Circle.name").docs.as_deref(),
         Some("Its name.")
     );
-    // Stubs win over modules; the first overload stays.
+    // Stubs win over modules.
     assert_eq!(
         signature(find(&items, "shapes.geo.dist")),
         "dist(a: float, b: float) -> float"
     );
-    assert_eq!(signature(find(&items, "shapes.stub.f")), "f(x: int) -> int");
+    assert_eq!(
+        overloads(find(&items, "shapes.stub.f")),
+        [
+            ("f(x: int) -> int".to_owned(), Some("Doc.")),
+            ("f(x: str) -> str".to_owned(), None),
+        ]
+    );
     assert_eq!(
         find(&items, "shapes.Circle.grow")
             .location

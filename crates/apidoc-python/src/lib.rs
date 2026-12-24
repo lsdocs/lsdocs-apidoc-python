@@ -27,12 +27,14 @@
 //!   instead of the module next to it.
 //! - **What is documented:** modules, classes (an `Enum` subclass is an
 //!   enum, its assignments variants), functions and methods (async,
-//!   `classmethod`, `staticmethod`; the first overload of a stub),
+//!   `classmethod`, `staticmethod`), `@overload`s with the signature and
+//!   the docstring of each (their implementation's docstring introduces
+//!   them),
 //!   properties, module and class variables (upper-case names are
 //!   constants) with the docstring after them, `self.x` attributes
 //!   assigned in `__init__` with an annotation or a docstring, and type
 //!   aliases (`type X = ...`, `X: TypeAlias = ...`). A class's signature
-//!   is its `__init__`'s.
+//!   is its `__init__`'s; overloads of that are the class's.
 //! - **Private items:** names starting with `_` (but not `__dunder__`
 //!   ones), names a module's `__all__` leaves out, and undocumented
 //!   special methods. The `private` option shows them.
