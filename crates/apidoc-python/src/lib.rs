@@ -154,7 +154,7 @@ impl Language for Python {
         let found = extract::extract(&paths, root, run)?;
         Ok(Extracted {
             items: found.items,
-            files: found.files,
+            files: [found.files, found.looked_for].concat(),
             diagnostics: found.diagnostics,
         })
     }

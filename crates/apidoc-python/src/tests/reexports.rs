@@ -93,6 +93,7 @@ fn all_says_what_is_exported() {
     assert_eq!(
         files,
         [
+            "pkg",
             "pkg/__init__.py",
             "pkg/_deep.py",
             "pkg/_impl.py",
@@ -265,7 +266,8 @@ fn missing_modules_are_looked_for() {
             "pkg/_y/__init__.pyi",
             "pkg/_y/__init__.py",
             "pkg/_y.pyi",
-            "pkg/_y.py"
+            "pkg/_y.py",
+            "pkg",
         ]
     );
 }

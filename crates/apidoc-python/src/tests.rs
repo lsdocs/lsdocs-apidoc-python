@@ -834,3 +834,78 @@ async fn group_tag_is_read_and_removed() {
     assert!(by_pattern.contains("Another."), "{text}");
     assert!(!by_pattern.contains("Scales it."), "{text}");
 }
+
+/// What a new module or package would change.
+#[test]
+fn looks_for_new_files() {
+    let dir = site(
+        "looks",
+        &[
+            ("src/geo/__init__.py", ""),
+            ("src/geo/shapes.py", ""),
+            ("src/geo/io/__init__.py", ""),
+            ("src/geo/io/data/x.txt", ""),
+            ("src/geo/_in/__init__.py", ""),
+        ],
+    );
+    let paths = ["src/geo".to_owned(), "src/later".to_owned()];
+    let found = super::extract::extract(&paths, &dir, &Run::detached()).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        found.looked_for,
+        [
+            "src/geo",
+            "src/geo/io",
+            "src/geo/io/data/__init__.pyi",
+            "src/geo/io/data/__init__.py",
+            "src/later",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn generates_pages() {
+    let files = [
+        ("src/shapes/__init__.py", INIT),
+        (
+            "src/shapes/util.py",
+            "def helper():\n    \"\"\"Helps.\"\"\"\n",
+        ),
+    ];
+    let settings = json!({
+        "paths": ["src/shapes"],
+        "pages": {"root": "api", "split": "class", "markup": "rst"},
+    });
+    let out = build_with(
+        &files,
+        settings,
+        "Guide\n=====\n\n:py:class:`shapes.Circle`\n",
+    )
+    .await;
+    assert!(
+        out.project_diagnostics.is_empty(),
+        "{:?}",
+        out.project_diagnostics
+    );
+    let mut sources: Vec<&str> = Vec::new();
+    for (doc, diagnostics) in &out.documents {
+        assert!(diagnostics.is_empty(), "{}: {diagnostics:?}", doc.source);
+        sources.push(&doc.source);
+    }
+    assert_eq!(
+        sources,
+        [
+            "page.rst",
+            "api/index.rst",
+            "api/shapes/index.rst",
+            "api/shapes/Point.rst",
+            "api/shapes/Color.rst",
+            "api/shapes/Circle.rst",
+            "api/shapes/util/index.rst",
+        ]
+    );
+    assert_eq!(
+        page_links(&out),
+        ["shapes.Circle -> api/shapes/Circle.rst#py.shapes.Circle"]
+    );
+}
