@@ -714,7 +714,7 @@ impl Cx<'_> {
                         std::mem::take(&mut declared.overloads)
                     };
                 }
-                Some(existing) if existing.docs.is_some() && item.docs.is_none() => {}
+                Some(existing) if is_documented(existing) && !is_documented(&item) => {}
                 Some(existing) => *existing = item,
                 None => {
                     items.push(item);
@@ -722,6 +722,13 @@ impl Cx<'_> {
                         overloads.insert(path);
                     }
                 }
+            }
+        }
+        // Whether they are shown goes by the name they are exported as,
+        // which is for the item to say.
+        for item in &mut items {
+            for overload in &mut item.overloads {
+                overload.visibility = Visibility::Public;
             }
         }
         items
@@ -894,9 +901,6 @@ impl Cx<'_> {
                 params,
                 ..Signature::default()
             });
-            if item.docs.is_none() {
-                self.set_docs(&mut item, doc_of(init.body.first()));
-            }
             for (i, stmt) in init.body.iter().enumerate() {
                 let (target, ty, value) = match stmt {
                     Stmt::AnnAssign(a) => (
@@ -930,15 +934,18 @@ impl Cx<'_> {
             }
         }
         let constructor = members.iter().position(|m| m.name() == "__init__");
-        if let Some(constructor) = constructor.map(|at| members.remove(at))
-            && !constructor.overloads.is_empty()
-        {
-            // The implementation's docstring was taken for the class's.
-            let generics = item.signature.take().map(|s| s.generics);
+        if let Some(constructor) = constructor.map(|at| members.remove(at)) {
+            if item.docs.is_none() {
+                item.docs = constructor.docs;
+                item.docs_map = constructor.docs_map;
+            }
+            let generics = item.signature.as_ref().map(|s| s.generics.clone());
             let generics = generics.unwrap_or_default();
+            if !constructor.overloads.is_empty() {
+                item.signature = None;
+            }
             for mut overload in constructor.overloads {
                 overload.bases.clone_from(&item.bases);
-                overload.visibility = item.visibility;
                 if let Some(signature) = &mut overload.signature {
                     signature.generics.clone_from(&generics);
                     signature.params.retain(|p| p.kind != ParamKind::Receiver);
@@ -956,8 +963,7 @@ impl Cx<'_> {
         // Other special methods are private unless documented.
         for member in &mut members {
             let name = member.name().to_owned();
-            let documented = member.declarations().any(|one| one.docs.is_some());
-            if name.starts_with("__") && name.ends_with("__") && !documented {
+            if name.starts_with("__") && name.ends_with("__") && !is_documented(member) {
                 member.visibility = Visibility::Private;
             }
         }
@@ -978,6 +984,11 @@ fn data_kind(scope: Scope) -> ItemKind {
 fn is_constant(name: &str) -> bool {
     name.chars()
         .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+}
+
+/// Whether `item` or an overload of it has a docstring.
+fn is_documented(item: &Item) -> bool {
+    item.declarations().any(|one| one.docs.is_some())
 }
 
 fn is_overload(stmt: &Stmt) -> bool {

@@ -1014,3 +1014,48 @@ async fn generates_pages() {
         ["shapes.Circle -> api/shapes/Circle.rst#py.shapes.Circle"]
     );
 }
+
+/// A name that is public where it is exported shows its overloads there.
+#[test]
+fn private_overloads_exported_as_public() {
+    let source = "from typing import overload\n@overload\ndef _read(x: int):\n    \"\"\"Int.\"\"\"\n@overload\ndef _read(x: str):\n    \"\"\"Str.\"\"\"\ndef _read(x): ...\n\
+                  class _Shape:\n    @overload\n    def __init__(self, x: int): ...\n    @overload\n    def __init__(self, x: str): ...\n";
+    let init = "from ._impl import _read as read, _Shape as Shape\n";
+    let files = [("pkg/__init__.py", init), ("pkg/_impl.py", source)];
+    let (mut items, _, _) = extract(&files, &["pkg"]);
+    lsdocs_apidoc::retain(&mut items, &|i| i.visibility == Visibility::Public);
+    assert_eq!(find(&items, "pkg.read").overloads.len(), 2);
+    assert_eq!(find(&items, "pkg.Shape").overloads.len(), 2);
+    // Where they are not exported, they are private.
+    let (items, _, _) = extract(&[("m.py", source)], &["m.py"]);
+    assert_eq!(find(&items, "m._read").visibility, Visibility::Private);
+}
+
+/// What says nothing does not replace documented overloads.
+#[test]
+fn undocumented_definitions_after_overloads() {
+    let head = "from typing import overload\n@overload\ndef f(x: int):\n    \"\"\"Int.\"\"\"\n@overload\ndef f(x: str): ...\n";
+    for after in [
+        "def f(x): ...\nf = cache(f)\n",
+        "def f(x): ...\ndef f(x): ...\n",
+        "f = g\n",
+    ] {
+        let (items, _, _) = extract(&[("m.py", &format!("{head}{after}"))], &["m.py"]);
+        let f = find(&items, "m.f");
+        assert_eq!(f.overloads.len(), 2, "{after}");
+        assert_eq!(f.overloads[0].docs.as_deref(), Some("Int."));
+    }
+}
+
+/// A stub has no implementation, so nothing introduces a class without a
+/// docstring.
+#[test]
+fn overloaded_constructors_of_a_stub() {
+    let init = |ty: &str| {
+        format!("    @overload\n    def __init__(self, x: {ty}):\n        \"\"\"{ty}.\"\"\"\n")
+    };
+    let text = format!("class K:\n{}{}", init("int"), init("str"));
+    let (items, _, _) = extract(&[("m.pyi", &text)], &["m.pyi"]);
+    let k = find(&items, "m.K");
+    assert_eq!((k.docs.as_deref(), k.overloads.len()), (None, 2));
+}
