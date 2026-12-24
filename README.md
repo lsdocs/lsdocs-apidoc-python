@@ -64,6 +64,33 @@ The setting `groups` gives items without a tag their groups, by pattern:
 groups = { helpers = ["shapes.to_*"] }
 ```
 
+## Options of the auto directives
+
+```markdown
+:::{py:auto-class} geo.Shape
+:with-summary:
+:dialect-preset: google
+:::
+```
+
+- `:with-summary:` puts tables of the members, or of a group's items, before
+  them: each name with a link and the first paragraph of its doc comment.
+  With `:no-members:`, only the tables are shown.
+- `:dialect-preset:` says how the doc comments shown are read, whatever the
+  settings say: `plain`, `google`, `numpy`, `sphinx`, `doxygen` or `jsdoc`.
+  `sphinx` is written in reStructuredText, `doxygen` and `jsdoc` in
+  Markdown, and the others in the markup set.
+
+The setting `auto_directive_defaults` gives them another default:
+
+```toml
+[auto_directive_defaults]
+with-summary = true
+dialect-preset = "google"
+```
+
+`:no-summary:` and `:with-members:` deviate from it on one directive.
+
 ## The executable
 
 lsdocs has the plugin built in. The `lsdocs-apidoc-python` executable is
