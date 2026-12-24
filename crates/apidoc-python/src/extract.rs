@@ -23,6 +23,9 @@ const MAX_VALUE: usize = 80;
 pub(crate) struct Found {
     pub items: Vec<Item>,
     pub files: Vec<String>,
+    /// The directories walked, and what is not there yet: a change to one
+    /// is a reason to extract again.
+    pub looked_for: Vec<String>,
     pub diagnostics: Vec<Diagnostic>,
 }
 
@@ -66,6 +69,7 @@ pub(crate) fn extract(paths: &[String], root: &Path, run: &Run) -> Result<Found,
                 &mut walk,
             );
         } else {
+            walk.found.looked_for.push(path.clone());
             walk.found.diagnostics.push(problem(
                 path,
                 None,
@@ -229,6 +233,7 @@ fn count(path: &Path) -> usize {
                 .map(|c| match c {
                     Child::Package(dir, _) => count(dir),
                     Child::Module(..) => 1,
+                    Child::Directory(_) => 0,
                 })
                 .sum::<usize>()
     } else {
@@ -242,6 +247,8 @@ enum Child {
     Package(PathBuf, String),
     /// A module: its source and stem.
     Module(PathBuf, String),
+    /// A directory that is no package without an `__init__`: its name.
+    Directory(String),
 }
 
 /// The `__init__` source of the package at `dir`, and its subpackages and
@@ -264,8 +271,12 @@ fn children(dir: &Path) -> (Option<PathBuf>, Vec<Child>) {
         };
         if entry.is_dir() {
             let is_package = module_source(&entry, "__init__").is_some();
-            if is_package && !name.starts_with(['.', '_']) {
-                out.push(Child::Package(entry, name));
+            if !name.starts_with(['.', '_']) {
+                out.push(if is_package {
+                    Child::Package(entry, name)
+                } else {
+                    Child::Directory(name)
+                });
             }
             continue;
         }
@@ -317,6 +328,7 @@ fn package(
     parent: Option<usize>,
     walk: &mut Walk,
 ) -> Option<()> {
+    walk.found.looked_for.push(shown.to_owned());
     let (init, children) = children(dir);
     let own = match init {
         Some(init) => {
@@ -353,6 +365,10 @@ fn package(
                 let shown = format!("{shown}/{name}");
                 sub.push(name);
                 package(&entry, sub, &shown, Some(own), walk);
+            }
+            Child::Directory(name) => {
+                let files = ["pyi", "py"].map(|e| format!("{shown}/{name}/__init__.{e}"));
+                walk.found.looked_for.extend(files);
             }
             Child::Module(source, stem) => {
                 sub.push(stem);

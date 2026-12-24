@@ -40,8 +40,8 @@ takes it too, while `py:auto-constant` takes only those. Roles: `py:func`,
   is no `auto` style). A Google or NumPy project sets `doc_style`,
   plugin-wide or on a `paths` entry, as a Sphinx project turns on
   napoleon.
-- Pages are not generated: place items in your pages with the `py:auto-*`
-  directives.
+- Place items in your pages with the `py:auto-*` directives, or have pages
+  generated (below).
 
 ## Groups
 
@@ -90,6 +90,27 @@ dialect-preset = "google"
 ```
 
 `:no-summary:` and `:with-members:` deviate from it on one directive.
+
+## Generated pages
+
+With the setting `pages`, the plugin makes the pages of the API:
+
+```toml
+paths = ["src/shapes"]
+
+[pages]
+root = "api"             # required: the directory of the pages
+split = "class"          # a page per module (default), class or item
+markup = "md"            # of the built-in templates, or "rst"
+templates = "templates"  # a directory of your own Jinja templates
+exclude = ["shapes.internal.**"]
+```
+
+The module `shapes.util` is on `api/shapes/util/index`, and with
+`split = "class"` the class `shapes.Circle` on `api/shapes/Circle`. A template places items
+with the auto directives: `{{ auto(item) }}`. A page you write at the path
+of a generated one takes its place, and links to an item go to the written
+page that places it.
 
 ## The executable
 
