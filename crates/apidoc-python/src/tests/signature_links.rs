@@ -194,9 +194,9 @@ fn links_follow_imports_and_reexports() {
     );
 }
 
-#[tokio::test]
-async fn placed_types_are_links() {
-    let source = "class Point:\n    \"\"\"A point.\"\"\"\ndef move(p: Point) -> list[Point]:\n    \"\"\"Moves.\"\"\"\n";
+/// The children of the code block starting with `start` on a page of the
+/// module `shapes` with `source`.
+async fn placed(source: &str, start: &str) -> Vec<String> {
     let page = ".. py:auto-module:: shapes\n";
     let out = build_files(&[("shapes.py", source)], "shapes.py", page).await;
     let (doc, diagnostics) = &out.documents[0];
@@ -204,11 +204,11 @@ async fn placed_types_are_links() {
     let block = doc
         .descendants()
         .find_map(|n| match n {
-            Node::CodeBlock(c) if c.value.starts_with("move(") => Some(c),
+            Node::CodeBlock(c) if c.value.starts_with(start) => Some(c),
             _ => None,
         })
         .unwrap();
-    let children: Vec<String> = block
+    block
         .children
         .iter()
         .map(|n| match n {
@@ -216,10 +216,36 @@ async fn placed_types_are_links() {
             Node::PendingReference(p) => format!("{} ?> {}", plain_text(&p.children), p.target),
             other => plain_text(std::slice::from_ref(other)),
         })
-        .collect();
+        .collect()
+}
+
+#[tokio::test]
+async fn placed_types_are_links() {
+    let source = "class Point:\n    \"\"\"A point.\"\"\"\ndef move(p: Point) -> list[Point]:\n    \"\"\"Moves.\"\"\"\n";
     let point = "Point -> #py.shapes.Point";
     assert_eq!(
-        children,
+        placed(source, "move(").await,
         ["move(p: ", point, ") -> ", "list ?> list", "[", point, "]"]
+    );
+}
+
+/// The overloads of a constructor are shown as the class's.
+#[tokio::test]
+async fn placed_constructors_have_links() {
+    let source = r#"
+class Point:
+    """A point."""
+class Circle(Point):
+    """A circle."""
+    @overload
+    def __init__(self, a: Point) -> None: ...
+    @overload
+    def __init__(self) -> None: ...
+    def __init__(self, a=None): ...
+"#;
+    let point = "Point -> #py.shapes.Point";
+    assert_eq!(
+        placed(source, "class Circle").await,
+        ["class Circle(a: ", point, ")\nclass Circle(", point, ")"]
     );
 }

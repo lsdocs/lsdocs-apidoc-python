@@ -973,6 +973,10 @@ impl Cx<'_> {
                 item.signature = None;
             }
             for mut overload in constructor.overloads {
+                // Shown as the class.
+                overload.kind = item.kind.clone();
+                overload.construct.clone_from(&item.construct);
+                overload.path.clone_from(&item.path);
                 overload.bases.clone_from(&item.bases);
                 if let Some(signature) = &mut overload.signature {
                     signature.generics.clone_from(&generics);
