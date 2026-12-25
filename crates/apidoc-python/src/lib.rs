@@ -80,6 +80,7 @@
 
 mod extract;
 mod imports;
+mod names;
 #[cfg(test)]
 mod tests;
 
@@ -159,6 +160,10 @@ impl Language for Python {
             files: [found.files, found.looked_for].concat(),
             diagnostics: found.diagnostics,
         })
+    }
+
+    fn cache_key(&self) -> String {
+        "1".to_owned()
     }
 
     fn signature(&self, item: &Item) -> String {

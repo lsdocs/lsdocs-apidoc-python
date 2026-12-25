@@ -135,6 +135,13 @@ command = ["lsdocs-apidoc-python", "run-plugin"]
 It has no commands; `--version` prints the plugin's version and protocol
 version. It needs nothing besides itself at run time.
 
+## Types in signatures
+
+The types a signature names are links to where they are documented, by
+whatever name a module imports them, also in strings (`"Shape"`). A type
+that is not documented stays text, unless an inventory ext-ref reads has it:
+with Python's own, `int` and `pathlib.Path` are links to its docs.
+
 ## Known limitations
 
 - Exceptions and decorators are not told apart from classes and
