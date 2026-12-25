@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 mod reexports;
+mod signature_links;
 
 use std::path::{Path, PathBuf};
 

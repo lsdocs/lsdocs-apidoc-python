@@ -346,6 +346,20 @@ impl Reexports for Python {
         text
     }
 
+    /// The signature starts with the name: what is after it moves.
+    fn rename(&self, item: &mut Item, name: &str) {
+        let old = item.name().len();
+        for one in std::iter::once(&mut item.signature)
+            .chain(item.overloads.iter_mut().map(|o| &mut o.signature))
+            .flatten()
+        {
+            for at in one.links.iter_mut().flat_map(|l| &mut l.at) {
+                let moved = *at as usize + name.len() - old;
+                *at = u32::try_from(moved).unwrap_or(u32::MAX);
+            }
+        }
+    }
+
     /// Exporting a name makes it public, by the convention for names.
     fn visibility(&self, _item: &Item, name: &str) -> Visibility {
         visibility(name)

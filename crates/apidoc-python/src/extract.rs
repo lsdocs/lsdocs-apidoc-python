@@ -1,19 +1,22 @@
 //! Python source to API items, statically (no code runs), with ruff's
 //! parser.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
+use lsdocs_apidoc::marks::plain;
 use lsdocs_apidoc::{
     Item, ItemKind, Location, Param, ParamKind, Signature, Visibility, docs_map_of_lines,
 };
 use lsdocs_apidoc_plugin::Run;
 use lsdocs_apidoc_plugin::reexports::{self, Module};
 use lsdocs_plugin_sdk::protocol::{Diagnostic, Severity};
-use ruff_python_ast::{Expr, Parameters, Stmt, StmtClassDef, StmtFunctionDef};
+use ruff_python_ast::{Expr, Parameters, Stmt, StmtClassDef, StmtFunctionDef, TypeParams};
 use ruff_text_size::{Ranged, TextRange};
 
 use crate::imports::{self, All};
+use crate::names::Names;
 
 /// Values longer than this are cut (`...`) in signatures.
 const MAX_VALUE: usize = 80;
@@ -455,6 +458,7 @@ fn module_file(
     let cx = Cx {
         source: &source,
         file: shown,
+        names: RefCell::default(),
     };
     let body = &parsed.syntax().body;
     let init = kind == ItemKind::Package;
@@ -470,6 +474,7 @@ fn module_file(
     });
     let all = All::read(body);
     item.members = cx.body(body, &path, Scope::Module);
+    cx.names.borrow().link(&mut item);
     if let Some(all) = &all {
         for member in &mut item.members {
             if !all.open && !all.names.contains(member.name()) {
@@ -585,6 +590,7 @@ enum Scope {
 pub(crate) struct Cx<'a> {
     source: &'a str,
     file: &'a str,
+    names: RefCell<Names>,
 }
 
 /// The visibility a name has by Python's conventions: `_name` is
@@ -602,10 +608,32 @@ impl Cx<'_> {
         self.source[node.range()].to_owned()
     }
 
+    /// A type's text, with the names in it marked.
+    fn ty(&self, expr: &Expr) -> String {
+        self.names.borrow_mut().marked(self.source, expr)
+    }
+
+    /// [`Self::ty`], or [`Self::short`] if that cuts it.
+    fn short_ty(&self, expr: &Expr) -> String {
+        let marked = flat(&self.ty(expr));
+        let short = self.short(expr);
+        if plain(&marked) == short {
+            marked
+        } else {
+            short
+        }
+    }
+
+    /// The type parameters `params`, with the names in them marked.
+    fn generics(&self, params: Option<&TypeParams>) -> Vec<String> {
+        let mut names = self.names.borrow_mut();
+        let params = params.into_iter().flat_map(|p| p.iter());
+        params.map(|p| names.marked_param(self.source, p)).collect()
+    }
+
     /// An expression's text, cut if long (for values).
     fn short(&self, node: &impl Ranged) -> String {
-        let text = self.text(node);
-        let flat: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let flat = flat(&self.text(node));
         if flat.chars().count() > MAX_VALUE {
             let cut: String = flat.chars().take(MAX_VALUE).collect();
             format!("{cut}...")
@@ -644,17 +672,16 @@ impl Cx<'_> {
                 Stmt::ClassDef(c) => Some(self.class(c, path)),
                 Stmt::AnnAssign(a) => match &*a.target {
                     Expr::Name(name) => {
-                        let ty = self.text(&*a.annotation);
-                        let kind = if ty.ends_with("TypeAlias") {
+                        let kind = if self.text(&*a.annotation).ends_with("TypeAlias") {
                             ItemKind::TypeAlias
                         } else {
                             data_kind(scope)
                         };
                         let mut item = self.named(kind.clone(), path, name.id.as_str(), stmt);
                         if kind == ItemKind::TypeAlias {
-                            item.ty = a.value.as_ref().map(|v| self.short(&**v));
+                            item.ty = a.value.as_ref().map(|v| self.short_ty(v));
                         } else {
-                            item.ty = Some(ty);
+                            item.ty = Some(self.ty(&a.annotation));
                             item.value = a.value.as_ref().map(|v| self.short(&**v));
                         }
                         self.set_docs(&mut item, next_doc);
@@ -675,13 +702,16 @@ impl Cx<'_> {
                     Expr::Name(name) => {
                         let mut item =
                             self.named(ItemKind::TypeAlias, path, name.id.as_str(), stmt);
-                        item.ty = Some(self.short(&*t.value));
-                        if let Some(params) = &t.type_params {
+                        let params = t.type_params.as_deref();
+                        self.names.borrow_mut().enter(params, None);
+                        item.ty = Some(self.short_ty(&t.value));
+                        if params.is_some() {
                             item.signature = Some(Signature {
-                                generics: params.iter().map(|p| self.text(p)).collect(),
+                                generics: self.generics(params),
                                 ..Signature::default()
                             });
                         }
+                        self.names.borrow_mut().leave();
                         self.set_docs(&mut item, next_doc);
                         Some(item)
                     }
@@ -779,7 +809,7 @@ impl Cx<'_> {
         let mut item = self.named(kind.clone(), path, f.name.as_str(), f);
         self.set_docs(&mut item, doc_of(f.body.first()));
         if kind == ItemKind::Property {
-            item.ty = f.returns.as_ref().map(|r| self.text(&**r));
+            item.ty = f.returns.as_ref().map(|r| self.ty(r));
             return item;
         }
         let mut modifiers = Vec::new();
@@ -801,17 +831,16 @@ impl Cx<'_> {
             };
         }
         let receiver = in_class && !has("staticmethod");
+        let type_params = f.type_params.as_deref();
+        self.names.borrow_mut().enter(type_params, None);
         item.signature = Some(Signature {
-            generics: f
-                .type_params
-                .as_ref()
-                .map(|p| p.iter().map(|t| self.text(t)).collect())
-                .unwrap_or_default(),
+            generics: self.generics(type_params),
             params: self.params(&f.parameters, receiver),
-            returns: f.returns.as_ref().map(|r| self.text(&**r)),
+            returns: f.returns.as_ref().map(|r| self.ty(r)),
             modifiers,
-            text: None,
+            ..Signature::default()
         });
+        self.names.borrow_mut().leave();
         let other: Vec<String> = decorators
             .into_iter()
             .filter(|d| {
@@ -828,7 +857,7 @@ impl Cx<'_> {
         let mut out = Vec::new();
         let with_default = |p: &ruff_python_ast::ParameterWithDefault, kind: ParamKind| Param {
             name: p.parameter.name.as_str().to_owned(),
-            ty: p.parameter.annotation.as_ref().map(|a| self.text(&**a)),
+            ty: p.parameter.annotation.as_ref().map(|a| self.ty(a)),
             default: p.default.as_ref().map(|d| self.short(&**d)),
             kind,
         };
@@ -841,7 +870,7 @@ impl Cx<'_> {
         if let Some(v) = &p.vararg {
             out.push(Param {
                 name: v.name.as_str().to_owned(),
-                ty: v.annotation.as_ref().map(|a| self.text(&**a)),
+                ty: v.annotation.as_ref().map(|a| self.ty(a)),
                 default: None,
                 kind: ParamKind::Variadic,
             });
@@ -852,7 +881,7 @@ impl Cx<'_> {
         if let Some(k) = &p.kwarg {
             out.push(Param {
                 name: k.name.as_str().to_owned(),
-                ty: k.annotation.as_ref().map(|a| self.text(&**a)),
+                ty: k.annotation.as_ref().map(|a| self.ty(a)),
                 default: None,
                 kind: ParamKind::KeywordVariadic,
             });
@@ -864,13 +893,13 @@ impl Cx<'_> {
     }
 
     fn class(&self, c: &StmtClassDef, path: &[String]) -> Item {
-        let bases: Vec<String> = c
-            .arguments
-            .as_ref()
-            .map(|a| a.args.iter().map(|b| self.text(b)).collect())
-            .unwrap_or_default();
+        let type_params = c.type_params.as_deref();
+        self.names.borrow_mut().enter(type_params, None);
+        let arguments = c.arguments.as_deref();
+        let bases = arguments.map(|a| &*a.args).unwrap_or_default();
         let is_enum = bases
             .iter()
+            .map(|b| self.text(b))
             .any(|b| b.ends_with("Enum") || b.ends_with("Flag"));
         let kind = if is_enum {
             ItemKind::Enum
@@ -879,7 +908,10 @@ impl Cx<'_> {
         };
         let mut item = self.named(kind, path, c.name.as_str(), c);
         self.set_docs(&mut item, doc_of(c.body.first()));
-        item.bases = bases;
+        item.bases = bases.iter().map(|b| self.ty(b)).collect();
+        let mut generics = self.generics(type_params);
+        self.names.borrow_mut().leave();
+        self.names.borrow_mut().enter(type_params, Some(&item.path));
         let scope = if is_enum { Scope::Enum } else { Scope::Class };
         let mut members = self.body(&c.body, &item.path, scope);
         // The constructor's parameters are the class's signature, and its
@@ -888,11 +920,6 @@ impl Cx<'_> {
             Stmt::FunctionDef(f) if f.name.as_str() == "__init__" => Some(f),
             _ => None,
         });
-        let mut generics: Vec<String> = c
-            .type_params
-            .as_ref()
-            .map(|p| p.iter().map(|t| self.text(t)).collect())
-            .unwrap_or_default();
         if let Some(init) = init {
             let mut params = self.params(&init.parameters, true);
             params.retain(|p| p.kind != ParamKind::Receiver);
@@ -905,7 +932,7 @@ impl Cx<'_> {
                 let (target, ty, value) = match stmt {
                     Stmt::AnnAssign(a) => (
                         &*a.target,
-                        Some(self.text(&*a.annotation)),
+                        Some(self.ty(&a.annotation)),
                         a.value.as_ref().map(|v| self.short(&**v)),
                     ),
                     Stmt::Assign(a) if a.targets.len() == 1 => (&a.targets[0], None, None),
@@ -933,6 +960,7 @@ impl Cx<'_> {
                 members.push(field);
             }
         }
+        self.names.borrow_mut().leave();
         let constructor = members.iter().position(|m| m.name() == "__init__");
         if let Some(constructor) = constructor.map(|at| members.remove(at)) {
             if item.docs.is_none() {
@@ -945,6 +973,10 @@ impl Cx<'_> {
                 item.signature = None;
             }
             for mut overload in constructor.overloads {
+                // Shown as the class.
+                overload.kind = item.kind.clone();
+                overload.construct.clone_from(&item.construct);
+                overload.path.clone_from(&item.path);
                 overload.bases.clone_from(&item.bases);
                 if let Some(signature) = &mut overload.signature {
                     signature.generics.clone_from(&generics);
@@ -970,6 +1002,11 @@ impl Cx<'_> {
         item.members = members;
         item
     }
+}
+
+/// `text` with whitespace runs (newlines too) made single spaces.
+fn flat(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn data_kind(scope: Scope) -> ItemKind {
