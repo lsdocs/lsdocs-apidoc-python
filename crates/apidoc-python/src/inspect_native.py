@@ -9,6 +9,7 @@ Standard library only, Python 3.11 and later.
 """
 
 import ast
+import builtins
 import enum
 import importlib
 import inspect
@@ -17,6 +18,7 @@ import keyword
 import os
 import re
 import sys
+import textwrap
 import types
 
 # What Python and the binding frameworks put in every class.
@@ -49,6 +51,21 @@ NOT_MEMBERS = {
     "__weakref__",
     "_pybind11_conduit_v1_",
 }
+# What Python and Cython put in every module.
+OF_MODULES = {
+    "__all__",
+    "__builtins__",
+    "__cached__",
+    "__conditional_annotations__",
+    "__doc__",
+    "__file__",
+    "__loader__",
+    "__name__",
+    "__package__",
+    "__path__",
+    "__spec__",
+    "__test__",
+}
 # Bases that are the framework's.
 NOT_BASES = {"object", "pybind11_object", "nb_object", "instance"}
 SIMPLE = (bool, int, float, complex, str, bytes, type(None))
@@ -65,14 +82,6 @@ class Raw:
         return self.text
 
 
-def parses(text):
-    try:
-        ast.parse(text)
-    except (SyntaxError, ValueError, RecursionError, MemoryError):
-        return False
-    return True
-
-
 def is_expression(text):
     try:
         ast.parse(text, mode="eval")
@@ -82,8 +91,14 @@ def is_expression(text):
 
 
 def text_of(value):
-    """A docstring, or the empty string for what is none."""
+    """The docstring `value`, or the empty string for what is none. To be
+    done once: of a text it has laid out, it would lose the layout."""
     return inspect.cleandoc(value) if isinstance(value, str) else ""
+
+
+def rest_of(text):
+    """A part of a docstring, laid out as if it were one."""
+    return textwrap.dedent(text).strip()
 
 
 def attribute(owner, name, default=None):
@@ -157,10 +172,10 @@ def of_text(signature):
     """`signature` with the defaults that are what an object says of itself
     as [`default_of`] shows them."""
     # `<Color.RED: 1>`.
-    signature = re.sub(r"= ?<([\w.]+\.\w+): [^<>]*>", r"= \1", signature)
+    signature = re.sub(r"<([\w.]+\.\w+): [^<>]*>", r"\1", signature)
     # `<geo.Shape object at 0x7f...>`.
     signature = re.sub(
-        r"= ?<(?:\w+\.)*(\w+)(?: object)? at 0x\w+>", r"= InstanceOf[\1]", signature
+        r"<(?:\w+\.)*(\w+)(?: object)? at 0x\w+>", r"InstanceOf[\1]", signature
     )
     # Others: what the parameter takes.
     signature = re.sub(
@@ -178,7 +193,13 @@ def safe_repr(value):
 
 
 def is_signature(text):
-    return parses(f"def f{text}: ...")
+    try:
+        body = ast.parse(f"def f{text}: ...").body
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return False
+    # Not that of `() -> int: Counts`.
+    is_one = len(body) == 1 and isinstance(body[0], ast.FunctionDef)
+    return is_one and isinstance(body[0].body[0], ast.Expr) and "\n" not in text
 
 
 def is_placeholder(signature):
@@ -194,11 +215,12 @@ def says_types(signature):
     return function.returns is not None or any(p and p.annotation for p in every)
 
 
-def head_of(text, name):
+def head_of(text, name, is_getter=False):
     """The signature `text` starts with, `name(...) -> ...` to the end of its
     line, and what is after it; `None` if there is none. The name may be
-    qualified (Cython) or missing (pybind11's getters)."""
-    match = re.match(rf"(?:[\w.]+\.)?{re.escape(name)}(?=\()|(?=\()", text)
+    qualified (Cython) or, of a getter, missing (pybind11)."""
+    names = rf"(?:[\w.]+\.)?{re.escape(name)}(?=\()"
+    match = re.match(rf"{names}|(?=\()" if is_getter else names, text)
     if not match:
         return None
     depth = 0
@@ -235,11 +257,16 @@ def head_of(text, name):
 
 def readable(signature):
     """`signature` as Python can read it, or `None`."""
-    # Its class is said by where it is.
-    signature = re.sub(r"\A\(self: [\w.:]+", "(self", signature)
+    signature = without_receiver_type(signature)
     if is_signature(signature):
         return signature
     signature = of_text(signature)
+    if is_signature(signature):
+        return signature
+    # Shapes of arrays: `shape=(*, 3)`, and `ndarray[]`.
+    shape = lambda match: match[0].replace("*", "...")
+    signature = re.sub(r"\bshape=\([^()]*\)", shape, signature)
+    signature = re.sub(r"(?<=\w)\[\]", "", signature)
     if is_signature(signature):
         return signature
     # Types of C++ without a name in Python: `geo::Vec<int>`.
@@ -253,13 +280,25 @@ def readable(signature):
     return names if is_signature(names) else None
 
 
-def documented(name, doc):
+def without_receiver_type(signature):
+    """`(self: geo.Shape, n: int)` as `(self, n: int)`: its class is said by
+    where it is."""
+    if not signature.startswith("(self:"):
+        return signature
+    depth = 0
+    for at, c in enumerate(signature):
+        if c in ",)" and depth <= 1:
+            return "(self" + signature[at:]
+        depth += (c in "([{<") - (c in ")]}>")
+    return signature
+
+
+def documented(name, doc, is_getter=False):
     """The signatures in docstring `doc` of `name`, as `(signature, text)`
     each, and the text they share. A signature that is no Python is `None`."""
-    doc = text_of(doc)
     lines = []
     rest = doc
-    while head := head_of(rest, name):
+    while head := head_of(rest, name, is_getter):
         signature, rest = head
         lines.append(signature)
         if rest.startswith("\n") or not rest:
@@ -284,15 +323,15 @@ def documented(name, doc):
             head = head_of(first.strip("`"), name)
             if not rest.startswith(marker) or not head:
                 break
-            found.append((readable(head[0]), text_of(others.strip("\n"))))
+            found.append((readable(head[0]), rest_of(others)))
             rest = rest[end:].strip("\n")
             number += 1
         if found and not rest:
             return found, ""
         return [], doc
     if len(lines) == 1:
-        return [(readable(lines[0]), text_of(rest))], ""
-    return [(readable(line), "") for line in lines], text_of(rest)
+        return [(readable(lines[0]), rest_of(rest))], ""
+    return [(readable(line), "") for line in lines], rest_of(rest)
 
 
 def signatures(name, function, doc):
@@ -300,16 +339,19 @@ def signatures(name, function, doc):
     known = inspected(function)
     if known and is_placeholder(known):
         known = None
+    doc = text_of(doc)
+    # What stays of a signature in it names no addresses.
+    whole = of_text(doc)
     found, shared = documented(name, doc)
     said = [signature for signature, _ in found]
     if not found:
-        return [(known, text_of(doc))], ""
+        return [(known, doc)], ""
     if known and len(found) == 1:
         better = said[0] and says_types(said[0]) and not says_types(known)
         return [(said[0] if better else known, found[0][1])], shared
     if None in said:
         # Not Python: the docstring stays whole.
-        return [(known, text_of(doc))], ""
+        return [(known, whole)], ""
     return found, shared
 
 
@@ -325,6 +367,12 @@ class Stub:
         self.lines = []
         # The first name of each class and function, by identity.
         self.known = {}
+        # The names of the classes of the module itself, before those are read.
+        self.classes = {
+            id(value): name
+            for name, value in reversed(list(vars(module).items()))
+            if isinstance(value, type) and is_name(name)
+        }
         self.inner = []
 
     def write(self, depth, line):
@@ -346,14 +394,13 @@ class Stub:
         if listed is not None:
             self.write(0, f"__all__ = {list(listed)!r}")
         for name in names:
-            is_listed = listed is not None and name in listed
-            if is_special(name) and not is_listed or not is_name(name):
+            if not is_name(name) or name in OF_MODULES or name.startswith("__pyx_"):
                 continue
             value = vars(self.module).get(name)
-            self.member(name, value, is_listed)
+            self.member(name, value)
         return "\n".join(self.lines) + "\n"
 
-    def member(self, name, value, is_listed):
+    def member(self, name, value):
         if isinstance(value, types.ModuleType):
             if is_inner(value, self.module):
                 self.inner.append((name, value))
@@ -362,9 +409,10 @@ class Stub:
         if is_class or is_function(value):
             home = self.home(name, value)
             if home:
-                if is_listed:
-                    own = attribute(value, "__name__", name)
-                    self.write(0, f"from {home} import {own} as {name}")
+                # Exported if `__all__` has it.
+                own = attribute(value, "__name__", name)
+                renamed = "" if own == name else f" as {name}"
+                self.write(0, f"from {home} import {own}{renamed}")
                 return
             if id(value) in self.known:
                 self.write(0, f"{name} = {self.known[id(value)]}")
@@ -378,19 +426,25 @@ class Stub:
         self.variable(0, name, value)
 
     def home(self, name, value):
-        """The Python module `value` is of, if it is none of this one."""
+        """The module `value` is of, if it is not this one."""
         home = attribute(value, "__module__")
-        if not isinstance(home, str) or home in ("builtins", self.name):
-            return None
-        # A package may say it is its own.
-        if self.name.startswith(home + ".") or home.startswith(self.name + "."):
+        own = attribute(value, "__name__", name)
+        if not isinstance(home, str) or not is_name(own):
             return None
         module = sys.modules.get(home)
-        own = attribute(value, "__name__", name)
+        # Also `builtins`, which many say that make their own.
+        if home == self.name or attribute(module, own) is not value:
+            return None
         file = attribute(module, "__file__")
-        is_python = isinstance(file, str) and file.endswith((".py", ".pyc"))
-        is_there = attribute(module, own) is value
-        return home if is_there and (is_python or file is None) else None
+        if not isinstance(file, str) or not file.endswith((".py", ".pyc")):
+            # Another native module, unless it is this one's package.
+            return home
+        # A Python module may only be where a native name is meant to be used.
+        try:
+            inspect.getsource(value)
+        except Exception:
+            return None
+        return home
 
     def variable(self, depth, name, value):
         is_simple = type(value) in SIMPLE
@@ -416,7 +470,7 @@ class Stub:
         self.write(depth, f"class {name}({', '.join(bases)}):" if bases else f"class {name}:")
         depth += 1
         members = ordered(vars(value))
-        doc = value.__doc__ if isinstance(vars(value).get("__doc__"), str) else None
+        doc = vars(value).get("__doc__")
         init = members.pop("__init__", None)
         shared = self.constructor(depth, name, value, init, doc)
         is_enum = issubclass(value, enum.Enum)
@@ -428,36 +482,56 @@ class Stub:
         if not shared and self.lines[-1].endswith(":"):
             self.write(depth, "pass")
 
+    def place_of(self, value, here):
+        """The name the class `value` is written with, if not `here`."""
+        own = attribute(value, "__qualname__")
+        if isinstance(own, str) and "." in own:
+            found = self.module
+            for part in own.split("."):
+                found = vars(found).get(part) if hasattr(found, "__dict__") else None
+            if found is value:
+                return own if own != here else None
+        return self.known.get(id(value)) or self.classes.get(id(value))
+
     def constructor(self, depth, name, value, init, doc):
         """Writes the docstring of a class and its `__init__`."""
         found = []
         shared = ""
-        if init is not None and not isinstance(init, types.WrapperDescriptorType):
+        text = text_of(doc)
+        # Python's own for a class of C, which may not even have one.
+        is_slot = isinstance(init, types.WrapperDescriptorType)
+        if init is not None and not is_slot:
             found, shared = signatures("__init__", init, attribute(init, "__doc__"))
         if not any(signature for signature, _ in found):
             # What is known of the class: `S(a, b)` in its docstring too.
             # One that has no constructor of its own has that of a base.
-            is_own = "__init__" in vars(value) or "__new__" in vars(value)
+            is_told = not is_slot or attribute(value, "__text_signature__")
+            is_own = init is not None and is_told or "__new__" in vars(value)
             is_own = is_own and not issubclass(value, enum.Enum)
-            of_class, text = signatures(name, value if is_own else None, doc)
-            if any(signature for signature, _ in of_class):
-                found = [(with_self(s), t if s else "") for s, t in of_class]
-                doc = text
+            of_class, common = signatures(name, value if is_own else None, doc)
+            if all(signature for signature, _ in of_class):
+                found = [(with_self(s), t) for s, t in of_class]
+                text = common
                 if len(found) == 1:
-                    doc, found = found[0][1], [(found[0][0], "")]
-        self.docstring(depth, text_of(doc))
+                    text, found = found[0][1], [(found[0][0], "")]
+        self.docstring(depth, text)
         if any(signature for signature, _ in found) or shared:
             self.define(depth, "__init__", found, shared, [])
-        elif init is not None:
+        elif init is not None and not is_slot:
             self.define(depth, "__init__", [(None, "")], "", [])
-        return bool(text_of(doc))
+        return bool(text)
 
     def class_member(self, depth, name, value, owner, is_enum):
         if is_enum and isinstance(attribute(owner, name), owner):
             shown = safe_repr(attribute(attribute(owner, name), "_value_"))
             self.write(depth, f"{name} = {shown}")
         elif isinstance(value, type):
-            self.type(depth, name, value)
+            known = self.place_of(value, f"{owner.__qualname__}.{name}")
+            if known or self.home(name, value):
+                self.write(depth, f"{name} = {known or self.type_name(value)}")
+            else:
+                self.known[id(value)] = value.__qualname__
+                self.type(depth, name, value)
         elif isinstance(value, (property, *GETTERS)) or is_property(value):
             self.property(depth, name, value)
         elif isinstance(value, staticmethod):
@@ -480,8 +554,8 @@ class Stub:
         getter = attribute(value, "fget")
         text = text_of(attribute(value, "__doc__"))
         returns = None
-        for doc in (text, attribute(getter, "__doc__")):
-            found, _ = documented(name, doc)
+        for doc in (text, text_of(attribute(getter, "__doc__"))):
+            found, _ = documented(name, doc, True)
             if len(found) != 1 or not found[0][0]:
                 continue
             signature, others = found[0]

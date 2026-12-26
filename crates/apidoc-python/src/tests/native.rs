@@ -205,6 +205,7 @@ del native
     };
     let expected = "\
 \"The module's.\"
+from json.decoder import JSONDecoder
 VERSION: tuple
 NAME: str = 'x'
 class Mode(enum.Enum):
@@ -324,10 +325,19 @@ fn names_of_extension_files() {
     }
     let dir = site(
         "extensions",
-        &[("a.cp315.pyd", ""), ("a.abi3.so", ""), ("ab.pyd", "")],
+        &[
+            ("a.cp315.pyd", "PyInit_a\0"),
+            ("a.abi3.so", "\0PyInit_a\0"),
+            ("ab.pyd", "PyInit_ab"),
+            // A library, and what mypyc shares.
+            ("lib.so", "PyInit_libs"),
+            ("m__mypyc.pyd", "PyInit_m__mypyc"),
+        ],
     );
     assert_eq!(file_in(&dir, "a"), Some(dir.join("a.abi3.so")));
-    assert_eq!(file_in(&dir, "b"), None);
+    for none in ["b", "lib", "m__mypyc"] {
+        assert_eq!(file_in(&dir, none), None);
+    }
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -347,6 +357,7 @@ fn python_of_the_environment() {
                 "unix/lib/python3.14/site-packages/lsdocs_apidoc_python-0.1.0.dist-info/METADATA",
                 "",
             ),
+            ("python/geo/__init__.py", ""),
             ("cargo/bin/lsdocs", ""),
             ("cargo/bin/python3", ""),
             (
@@ -372,6 +383,12 @@ fn python_of_the_environment() {
         named(json!("python3")),
         Ok(Interpreter::Named("python3".into()))
     );
+    // Not the directory `python`, which has none.
+    assert_eq!(
+        named(json!("python")),
+        Ok(Interpreter::Named("python".into()))
+    );
+    assert!(named(json!("./python")).is_err());
     let in_venv = dir.join("venv").join("Scripts/python.exe");
     assert_eq!(named(json!("venv")), Ok(Interpreter::Named(in_venv)));
     let itself = dir.join("unix/bin/python3");
@@ -490,7 +507,7 @@ fn a_stub_and_its_native_module() {
         };
         let mut stub = parse(stub);
         let native = parse(&described("compare-native", core)?);
-        let differences = crate::compare::differences(&stub, &native);
+        let differences = crate::compare::differences(&stub, &native, &[]);
         if differences.is_empty() {
             crate::compare::add_docs(&mut stub, &native);
         }
@@ -550,14 +567,14 @@ fn native_modules_that_are_not_read() {
             "geo/__init__.py",
             "from ._core import Shape\n__all__ = ['Shape']\n",
         ),
-        ("geo/_core.pyd", "nothing"),
-        ("geo/_core.abi3.so", "nothing"),
-        ("geo/_unused.pyd", "nothing"),
-        ("geo/_unused.so", "nothing"),
+        ("geo/_core.pyd", "PyInit__core"),
+        ("geo/_core.abi3.so", "PyInit__core"),
+        ("geo/_unused.pyd", "PyInit__unused"),
+        ("geo/_unused.so", "PyInit__unused"),
         ("geo/stubbed.pyi", "def f(): ...\n"),
-        ("geo/stubbed.pyd", "nothing"),
+        ("geo/stubbed.pyd", "PyInit_stubbed"),
         ("geo/pure.py", "def g(): ...\n"),
-        ("geo/pure.pyd", "nothing"),
+        ("geo/pure.pyd", "PyInit_pure"),
     ];
     let entries = [Entry::Path("geo".into())];
     let Some((found, _)) = project("unread", &files, &entries, false) else {
@@ -566,7 +583,7 @@ fn native_modules_that_are_not_read() {
     assert_eq!(
         messages(&found),
         [
-            "the native module `geo._core` has no stub: name a Python that can load it with the `python` setting"
+            "the native module `geo._core` has no stub: name a Python that can load it with the `python` setting, or none with `python = \"\"`"
         ]
     );
     let names = listed(&found.items);
@@ -646,5 +663,226 @@ fn an_extension_in_a_package() {
     assert!(
         names.contains(&"geo.unicodedata.category: -".to_owned()),
         "{names:?}"
+    );
+}
+
+/// What is after a signature keeps its layout, and only a signature is one.
+#[test]
+fn texts_of_docstrings() {
+    let source = format!(
+        "{NATIVE}\
+load = native('load(path: str) -> int\\n\\nArgs:\\n    path: the file')
+many = native('''many(*args, **kwargs)
+Overloaded function.
+
+1. many(a: int) -> int
+
+    Raw::
+
+        code
+
+2. many(a: str) -> str
+''')
+count = native('count() -> int: Counts')
+soon = native('(experimental) Does.', 'soon')
+back = native('back(self: std::vector<geo::Id, int>, n: int) -> None')
+grid = native('grid(points: Annotated[NDArray, dict(shape=(*, 3))], out: numpy.ndarray[]) -> None')
+odd = native('odd(a: int = 1, b: int, c: mod.T = <mod.T object at 0x7F12>) -> None')
+class S:
+    '''Makes.
+
+    Args:
+        n: how many'''
+    __init__ = native('__init__(self: mod.S, n: int) -> None')
+del native
+"
+    );
+    let Some(stub) = described("texts", &source) else {
+        return;
+    };
+    let expected = "\
+def load(path: str) -> int:
+    'Args:\\n    path: the file'
+    ...
+@overload
+def many(a: int) -> int:
+    'Raw::\\n\\n    code'
+    ...
+@overload
+def many(a: str) -> str:
+    ...
+@__unknown_signature__
+def count(*args, **kwargs):
+    'count() -> int: Counts'
+    ...
+@__unknown_signature__
+def soon(*args, **kwargs):
+    '(experimental) Does.'
+    ...
+def back(self, n: int) -> None:
+    ...
+def grid(points: Annotated[NDArray, dict(shape=(..., 3))], out: numpy.ndarray) -> None:
+    ...
+@__unknown_signature__
+def odd(*args, **kwargs):
+    'odd(a: int = 1, b: int, c: mod.T = InstanceOf[T]) -> None'
+    ...
+class S:
+    'Makes.\\n\\nArgs:\\n    n: how many'
+    def __init__(self, n: int) -> None:
+        ...
+";
+    assert_eq!(stub, expected);
+}
+
+/// What a module only has, and what it makes.
+#[test]
+fn names_of_others() {
+    let source = format!(
+        "{NATIVE}\
+from json import JSONDecodeError as Bad, JSONDecoder
+from unicodedata import category
+error = OSError
+__version__ = '1.2'
+__author__ = 'them'
+class Node:
+    item = int
+class Tree:
+    node_type = Node
+    class Leaf:
+        up = None
+Node.tree_type = Tree
+Node.leaf = Tree.Leaf
+Tree.Leaf.again = Tree.Leaf
+class Closed:
+    __init__ = int.__init__
+c = native('c(a=[<X.a: 1>], b={{1}}) -> None')
+def sets(s={{'aa', 'bb', 'cc', 'dd'}}): pass
+del native
+"
+    );
+    let Some(stub) = described("others", &source) else {
+        return;
+    };
+    let shown = stub.replace(" as category", "");
+    for line in [
+        "from json.decoder import JSONDecodeError as Bad\n",
+        "from json.decoder import JSONDecoder\n",
+        "from unicodedata import category\n",
+        "from builtins import OSError as error\n",
+        "__version__: str = '1.2'\n",
+        "class Node:\n    item = int\n    tree_type = Tree\n    leaf = Tree.Leaf\n",
+        "class Tree:\n    node_type = Node\n    class Leaf:\n        up: None = None\n        again = Tree.Leaf\n",
+        "class Closed:\n    pass\n",
+        "def c(a=[X.a], b={1}) -> None:\n",
+    ] {
+        assert!(shown.contains(line), "{line}\n{stub}");
+    }
+    assert_eq!(described("others-again", &source).unwrap(), stub);
+}
+
+#[test]
+fn docstrings_for_overloads() {
+    let Some(core) = described(
+        "overloads",
+        &format!(
+            "{NATIVE}\
+f = native('''f(*args, **kwargs)
+Overloaded function.
+
+1. f(a: int) -> int
+
+Of an int.
+
+2. f(a: str) -> str
+
+Of a str.
+
+3. f(a: str, b: int) -> str
+
+Of both.
+''')
+from json import JSONDecodeError
+def kw(*, a, b): '''Kw.'''
+del native
+"
+        ),
+    ) else {
+        return;
+    };
+    let stub = "\
+@overload
+def f(a: str, b: int) -> str: ...
+@overload
+def f(a: str) -> str: ...
+@overload
+def f(a: SupportsInt) -> int: ...
+def kw(*, b, a): ...
+class JSONDecodeError(ValueError): ...
+";
+    let dir = site("overloads-stub", &[("m.pyi", stub), ("n.pyi", &core)]);
+    let paths = ["m.pyi".to_owned(), "n.pyi".to_owned()];
+    let found = extract_paths(&paths, &dir, &Run::detached()).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    let mut items = found.items;
+    let native = items.pop().unwrap();
+    let mut stub = items.pop().unwrap();
+    let others = ["JSONDecodeError".to_owned()];
+    assert_eq!(
+        crate::compare::differences(&stub, &native, &others),
+        [""; 0]
+    );
+    crate::compare::add_docs(&mut stub, &native);
+    let docs: Vec<_> = stub.members[0]
+        .overloads
+        .iter()
+        .map(|o| o.docs.as_deref().unwrap_or("-"))
+        .collect();
+    assert_eq!(docs, ["Of both.", "Of a str.", "Of an int."]);
+    assert_eq!(stub.members[1].docs.as_deref(), Some("Kw."));
+}
+
+/// An installed module of a package that is in `paths`.
+#[test]
+fn installed_modules_of_a_package() {
+    let files = [
+        ("json/__init__.py", "from ._more import x as x\n"),
+        ("json/decoder.pyi", "class JSONDecoder: ...\n"),
+    ];
+    let entries = ["json.scanner", "json.decoder", "json.gone"].map(|m| Entry::Module(m.into()));
+    let entries = [vec![Entry::Path("json".into())], entries.to_vec()].concat();
+    let Some((found, _)) = project("in-package", &files, &entries, true) else {
+        return;
+    };
+    let said = messages(&found);
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(
+        said[0].starts_with("cannot load the native module `json.gone`: ModuleNotFoundError"),
+        "{said:?}"
+    );
+    let names = listed(&found.items);
+    assert!(
+        names.contains(&"json.scanner.py_make_scanner: -".to_owned()),
+        "{names:?}"
+    );
+    // The stub, with what Python says.
+    let decoder = names
+        .iter()
+        .find(|n| n.starts_with("json.decoder.JSONDecoder:"));
+    assert_eq!(
+        decoder.unwrap(),
+        "json.decoder.JSONDecoder: Simple JSON <https://json.org> decoder"
+    );
+    assert!(
+        !names
+            .iter()
+            .any(|n| n.starts_with("json.decoder.scanstring")),
+        "{names:?}"
+    );
+    // Both files it was told of are watched.
+    let watched = found.looked_for.join("\n").replace('\\', "/");
+    assert!(
+        watched.contains("json/decoder.py") && watched.contains("json/scanner.py"),
+        "{watched}"
     );
 }

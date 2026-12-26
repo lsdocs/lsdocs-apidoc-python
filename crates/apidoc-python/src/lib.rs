@@ -186,6 +186,8 @@ impl Language for Python {
 
     fn extract(&self, options: &Value, root: &Path, run: &Run) -> Result<Extracted, String> {
         let entries = paths(options)?;
+        // Python runs in it, and gets paths of what is in it.
+        let root = &std::path::absolute(root).unwrap_or_else(|_| root.to_owned());
         let python = runtime::Python::of(options, root)?;
         let found = extract::extract(&entries, python, root, run)?;
         Ok(Extracted {

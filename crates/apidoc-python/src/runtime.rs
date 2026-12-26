@@ -58,15 +58,17 @@ impl Python {
             return Ok(Self::Off);
         }
         let path = root.join(named);
-        if path.is_dir() {
-            return interpreter_in(&path).map(Self::Named).ok_or_else(|| {
-                format!("`python`: there is no interpreter in the environment `{named}`")
-            });
+        if let Some(python) = interpreter_in(&path) {
+            return Ok(Self::Named(python));
         }
         if path.is_file() {
             return Ok(Self::Named(path));
         }
+        // A project may well have a directory `python`.
         match named.contains(['/', '\\']) {
+            true if path.is_dir() => Err(format!(
+                "`python`: there is no interpreter in the environment `{named}`"
+            )),
             true => Err(format!("`python`: there is no `{named}`")),
             false => Ok(Self::Named(named.into())),
         }
@@ -220,6 +222,8 @@ impl Worker {
             .current_dir(root)
             // Loading a package leaves nothing in the project.
             .env("PYTHONDONTWRITEBYTECODE", "1")
+            // A set shows its items in the same order each time.
+            .env("PYTHONHASHSEED", "0")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -297,6 +301,14 @@ impl Worker {
 
     /// Why the process ended.
     fn ended(&mut self) -> String {
+        // It may have closed its pipes and go on.
+        for _ in 0..100 {
+            if !matches!(self.child.try_wait(), Ok(None)) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let _ = self.child.kill();
         let status = self.child.wait().map(|s| s.to_string()).unwrap_or_default();
         // Its last words may still be on their way; not for long, as what it
         // started may go on with its stderr.

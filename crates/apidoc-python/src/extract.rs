@@ -111,10 +111,9 @@ pub(crate) fn extract(
     }
     for path in installed {
         // One with a source or a stub is read as that.
-        if walk
-            .locate(&path)
-            .is_some_and(|(file, ..)| native::name_of(&file).is_none())
-            || walk.modules.iter().any(|m| m.item.path == path)
+        if walk.locate(&path).is_some_and(|(file, ..)| {
+            !file.as_os_str().is_empty() && native::name_of(&file).is_none()
+        }) || walk.modules.iter().any(|m| m.item.path == path)
         {
             continue;
         }
@@ -567,11 +566,18 @@ fn native_module(
             return None;
         }
     };
-    let place = if file.as_os_str().is_empty() {
-        walk.found.looked_for.extend(text.file.clone());
-        Place::Nowhere
-    } else {
-        Place::Native
+    walk.found.looked_for.extend(text.file.clone());
+    let place = match file.as_os_str().is_empty() {
+        true => Place::Nowhere,
+        false => Place::Native,
+    };
+    // Of the files for several Pythons, the one that is loaded.
+    let loaded = text.file.as_deref().and_then(|f| Path::new(f).file_name());
+    let shown = &match (shown.rsplit_once('/'), loaded) {
+        (Some((dir, _)), Some(loaded)) if place == Place::Native => {
+            format!("{dir}/{}", loaded.to_string_lossy())
+        }
+        _ => shown.to_owned(),
     };
     let read = read_module(&text.stub, shown, place, ItemKind::Module, &path, true);
     let mut module = match read {
@@ -631,12 +637,24 @@ fn with_native(item: &mut Item, file: &Path, shown: &str, walk: &mut Walk) {
             return;
         }
     };
+    walk.found.looked_for.extend(text.file.clone());
     let kind = item.kind.clone();
     let read = read_module(&text.stub, shown, Place::Native, kind, &path, true);
-    let Ok(native) = read else {
-        return;
+    let native = match read {
+        Ok(native) => native,
+        Err((line, message)) => {
+            let message =
+                format!("the description of `{name}` cannot be read, line {line}: {message}");
+            walk.found.diagnostics.push(problem(shown, None, message));
+            return;
+        }
     };
-    let differences = compare::differences(item, &native.item);
+    let others: Vec<String> = native
+        .imports
+        .iter()
+        .filter_map(|i| i.name.clone())
+        .collect();
+    let differences = compare::differences(item, &native.item, &others);
     if differences.is_empty() {
         compare::add_docs(item, &native.item);
         return;

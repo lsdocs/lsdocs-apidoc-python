@@ -133,7 +133,8 @@ command = ["lsdocs-apidoc-python", "run-plugin"]
 ```
 
 It has no commands; `--version` prints the plugin's version and protocol
-version. It needs nothing besides itself at run time.
+version. It needs nothing besides itself at run time, but a Python to
+document native extension modules.
 
 ## Types in signatures
 
@@ -142,6 +143,31 @@ whatever name a module imports them, also in strings (`"Shape"`). A type
 that is not documented stays text, unless an inventory ext-ref reads has it:
 with Python's own, `int` and `pathlib.Path` are links to its docs.
 
+## Native extension modules
+
+A compiled module (`.pyd`, `.so`) has no source to read, so a Python (3.11 or
+later) loads it, in a process of its own, and says what is in it:
+
+```toml
+paths = ["src/pkg", { module = "pkg_native._core" }]
+python = ".venv"
+```
+
+- `python` is a command, or the path of an interpreter or an environment.
+  Without it, it is the Python of the environment lsdocs was installed in by
+  pip. A Python that is only on `PATH` is not taken: loading a module runs
+  the project's code. `python = ""` loads none.
+- An entry with a `module` is one that Python finds, but that has no file in
+  the project, as many builds only install it.
+- A module with a stub (`.pyi`) is documented as the stub says, with the
+  docstrings of the module where the stub has none. If the two differ, a
+  warning lists how, and only the stub is used. A `.py` file beside a native
+  module is read instead of it.
+
+Signatures are those Python knows of a function, or those its docstring
+starts with, as pybind11, nanobind and Cython write them. A default that is
+an object is shown by its type, `InstanceOf[Style]`.
+
 ## Known limitations
 
 - Exceptions and decorators are not told apart from classes and
@@ -149,13 +175,7 @@ with Python's own, `int` and `pathlib.Path` are links to its docs.
   and functions, which `py:auto-exception`, `py:auto-decorator`,
   `py:exc` and `py:func` take.
 
-- **Native extension modules are not supported.** ruff's parser reads
-  source; a compiled module (`.so`, `.pyd`) has none, so only a `.pyi`
-  stub beside it is documented, with the stub's docstrings. Its own
-  docstrings (`__doc__`, `__text_signature__`) need a Python runtime
-  importing it.
-
-## TODO
-
-- [ ] Native extension modules: an optional runtime mode (or a plugin in
-      Python) if `.pyi` stubs prove not enough.
+- **Signatures of native functions** are only known if the module says them:
+  a C function without a text signature shows as `f(...)`. Types of C++ that
+  a binding framework has no Python name for are written with dots
+  (`geo::Vec3` as `geo.Vec3`).

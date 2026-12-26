@@ -25,8 +25,25 @@ pub(crate) fn file_in(dir: &Path, stem: &str) -> Option<PathBuf> {
     let entries = std::fs::read_dir(dir).ok()?;
     let files = entries.flatten().map(|entry| entry.path());
     files
-        .filter(|file| name_of(file).as_deref() == Some(stem) && file.is_file())
+        .filter(|file| name_of(file).as_deref() == Some(stem) && is_module(file, stem))
         .min()
+}
+
+/// Whether the library `file` has the module `name`, and is not only one
+/// that others load. What mypyc shares between modules is none to document.
+fn is_module(file: &Path, name: &str) -> bool {
+    if name.ends_with("__mypyc") {
+        return false;
+    }
+    let start = format!("PyInit_{name}");
+    let is_start = |at: usize, bytes: &[u8]| {
+        let end = bytes.get(at + start.len());
+        end.is_none_or(|b| !b.is_ascii_alphanumeric() && *b != b'_')
+    };
+    std::fs::read(file).is_ok_and(|bytes| {
+        let mut windows = bytes.windows(start.len()).enumerate();
+        windows.any(|(at, window)| window == start.as_bytes() && is_start(at, &bytes))
+    })
 }
 
 /// The text of a native module.
@@ -56,7 +73,7 @@ impl Failure {
             Self::NoPython { is_wanted } => (*is_wanted && needed).then(|| {
                 format!(
                     "the native module `{name}` has no stub: name a Python that can load it \
-                     with the `python` setting"
+                     with the `python` setting, or none with `python = \"\"`"
                 )
             }),
             // Python of the environment may have nothing to do with the
