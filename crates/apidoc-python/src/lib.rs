@@ -159,6 +159,7 @@ impl Language for Python {
             items: found.items,
             files: [found.files, found.looked_for].concat(),
             diagnostics: found.diagnostics,
+            ..Extracted::default()
         })
     }
 
