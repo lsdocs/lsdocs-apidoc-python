@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+mod native;
 mod reexports;
 mod signature_links;
 
@@ -12,7 +13,7 @@ use lsdocs_plugin_sdk::protocol::{InitializeParams, ProjectInfo};
 use lsdocs_plugin_sdk::testing::{context_with_parsers, run, run_hooks_in};
 use serde_json::json;
 
-use super::{Python, plugin, signature};
+use super::{Entry, Python, plugin, signature};
 
 /// A fresh directory with `files` in it.
 fn site(label: &str, files: &[(&str, &str)]) -> PathBuf {
@@ -24,6 +25,16 @@ fn site(label: &str, files: &[(&str, &str)]) -> PathBuf {
         std::fs::write(path, text).unwrap();
     }
     dir
+}
+
+/// What `paths` have, without a Python for native modules.
+fn extract_paths(
+    paths: &[String],
+    root: &Path,
+    run: &Run,
+) -> Result<super::extract::Found, String> {
+    let entries: Vec<Entry> = paths.iter().cloned().map(Entry::Path).collect();
+    super::extract::extract(&entries, super::runtime::Python::Unknown, root, run)
 }
 
 const INIT: &str = r#""""The *shapes* package.
@@ -94,7 +105,7 @@ fn extract(files: &[(&str, &str)], paths: &[&str]) -> (Vec<Item>, Vec<String>, V
     static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let n = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let dir = site(&format!("x{n}"), files);
-    let found = super::extract::extract(
+    let found = extract_paths(
         &paths.iter().map(|p| (*p).to_owned()).collect::<Vec<_>>(),
         &dir,
         &Run::detached(),
@@ -470,8 +481,7 @@ fn hand_written_signatures() {
         .unwrap();
     assert_eq!(item.path, ["net", "send"]);
     assert_eq!(signature(&item), "send[T](msg: T, /, *, retries=3) -> None");
-    let missing =
-        super::extract::extract(&["nope".into()], Path::new("."), &Run::detached()).unwrap();
+    let missing = extract_paths(&["nope".to_owned()], Path::new("."), &Run::detached()).unwrap();
     assert_eq!(
         missing.diagnostics[0].message,
         "no such file or directory: nope"
@@ -916,7 +926,7 @@ fn looks_for_new_files() {
         ],
     );
     let paths = ["src/geo".to_owned(), "src/later".to_owned()];
-    let found = super::extract::extract(&paths, &dir, &Run::detached()).unwrap();
+    let found = extract_paths(&paths, &dir, &Run::detached()).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(
         found.looked_for,
@@ -948,7 +958,7 @@ fn looks_for_better_sources() {
             ("geo/_st.pyi", "def c(): ...\n"),
         ],
     );
-    let found = super::extract::extract(&["geo".to_owned()], &dir, &Run::detached()).unwrap();
+    let found = extract_paths(&["geo".to_owned()], &dir, &Run::detached()).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
     let all = [found.files, found.looked_for].concat();
     for file in [
