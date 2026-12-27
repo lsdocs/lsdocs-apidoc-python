@@ -2,7 +2,4 @@
 # Rust itself comes from rustup, as rust-toolchain.toml says.
 [tools]
 "cargo:nur" = "0.32.0"
-# For the Python script: `nur fmt` and `nur lint` (uv installs mypy).
-ruff = "0.17.8"
 uv = "0.13.15"
-"pipx:mypy" = "2.5.0"

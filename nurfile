@@ -25,18 +25,18 @@ def --wrapped cargo-org-out [...args] {
 def "nur fmt" [--check] {
     if $check {
         run-cmd cargo fmt --all -- --check
-        run-cmd ruff format --check
+        run-cmd uv run ruff format --check
     } else {
         run-cmd cargo fmt --all
-        run-cmd ruff format
+        run-cmd uv run ruff format
     }
 }
 
 # Clippy, warnings as errors, then ruff and mypy for the Python code.
 def "nur lint" [] {
     cargo-org clippy --workspace --all-targets -- -D warnings
-    run-cmd ruff check
-    run-cmd mypy
+    run-cmd uv run ruff check
+    run-cmd uv run mypy
 }
 
 # The Rust tests.

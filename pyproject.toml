@@ -1,0 +1,29 @@
+# Python tooling for this repository (`nur fmt`, `nur lint`); never built or
+# published. The plugin's wheel has its own, in crates/apidoc-python.
+[project]
+name = "lsdocs-apidoc-python-workspace"
+version = "0.0.0"
+description = "Python dev environment for lsdocs-apidoc-python (not published)."
+classifiers = ["Private :: Do Not Upload"]
+# The oldest Python that runs the scripts (README.md, "Native extension
+# modules"), which ruff goes by too.
+requires-python = ">=3.11"
+
+[dependency-groups]
+dev = ["mypy==2.5.0", "ruff==0.17.8"]
+
+[tool.uv]
+package = false
+
+[tool.ruff]
+line-length = 100
+# Not the code in Markdown.
+include = ["*.py", "*.pyi"]
+
+[tool.ruff.lint]
+select = ["B", "C4", "E", "F", "I", "PIE", "RUF", "SIM", "UP", "W"]
+
+[tool.mypy]
+files = ["crates"]
+python_version = "3.11"
+strict = true
