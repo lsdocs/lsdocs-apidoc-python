@@ -17,6 +17,9 @@ use ruff_text_size::{Ranged, TextRange};
 
 use crate::imports::{self, All};
 use crate::names::Names;
+use crate::native::{self, Native};
+use crate::runtime::Python;
+use crate::{Entry, compare};
 
 /// Values longer than this are cut (`...`) in signatures.
 const MAX_VALUE: usize = 80;
@@ -26,21 +29,40 @@ const MAX_VALUE: usize = 80;
 pub(crate) struct Found {
     pub items: Vec<Item>,
     pub files: Vec<String>,
-    /// The directories walked, and what is not there yet: a change to one
-    /// is a reason to extract again.
+    /// The directories walked, what is not there yet, and the native
+    /// modules beside stubs: a change to one is a reason to extract again.
     pub looked_for: Vec<String>,
     pub diagnostics: Vec<Diagnostic>,
 }
 
-/// Extracts the packages and modules at `paths` (relative to `root`): a
-/// directory is a package (its `__init__` and every module below it), a
-/// `.py` or `.pyi` file a module. A path inside another one documents
+/// Extracts the packages and modules of `entries` (paths relative to
+/// `root`): a directory is a package (its `__init__` and every module below
+/// it), a `.py` or `.pyi` file a module, and so is a native one, which
+/// `python` loads. A path inside another one documents
 /// nothing new (it is there for its settings); a repeated one is read
 /// once. A module whose name starts with `_` is only read for what others
 /// export of it. Reports progress per file through `run`, and is `Err` once it
 /// is cancelled.
-pub(crate) fn extract(paths: &[String], root: &Path, run: &Run) -> Result<Found, String> {
-    let paths = top_level(paths, root);
+pub(crate) fn extract(
+    entries: &[Entry],
+    python: Python,
+    root: &Path,
+    run: &Run,
+) -> Result<Found, String> {
+    let mut paths = Vec::new();
+    let mut installed: Vec<Vec<String>> = Vec::new();
+    for entry in entries {
+        match entry {
+            Entry::Path(path) => paths.push(path.clone()),
+            Entry::Module(name) => {
+                let path = name.split('.').map(str::to_owned).collect();
+                if !installed.contains(&path) {
+                    installed.push(path);
+                }
+            }
+        }
+    }
+    let paths = top_level(&paths, root);
     let mut walk = Walk {
         found: Found::default(),
         run,
@@ -49,13 +71,17 @@ pub(crate) fn extract(paths: &[String], root: &Path, run: &Run) -> Result<Found,
         modules: Vec::new(),
         parents: Vec::new(),
         roots: BTreeMap::new(),
+        native: Native::new(python, root, installed.clone()),
     };
     for path in &paths {
         let full = root.join(path);
-        let name = full
-            .file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_default();
+        let name = match native::name_of(&full) {
+            Some(name) if full.is_file() => name,
+            _ => full
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+        };
         if full.is_dir() {
             walk.roots
                 .entry(name.clone())
@@ -83,6 +109,36 @@ pub(crate) fn extract(paths: &[String], root: &Path, run: &Run) -> Result<Found,
             return Err("cancelled".into());
         }
     }
+    for path in installed {
+        // One with a source or a stub is read as that.
+        if walk.locate(&path).is_some_and(|(file, ..)| {
+            !file.as_os_str().is_empty() && native::name_of(&file).is_none()
+        }) || walk.modules.iter().any(|m| m.item.path == path)
+        {
+            continue;
+        }
+        let parent = path
+            .split_last()
+            .and_then(|(_, within)| walk.modules.iter().position(|m| m.item.path == within));
+        // As one of the package: only read for what others export of it.
+        let is_private = path
+            .last()
+            .is_some_and(|n| visibility(n) == Visibility::Private);
+        let documented = parent.is_none() || !is_private;
+        let shown = path.join(".");
+        module_file(
+            Path::new(""),
+            path,
+            &shown,
+            ItemKind::Module,
+            documented,
+            parent,
+            &mut walk,
+        );
+        if run.cancelled() {
+            return Err("cancelled".into());
+        }
+    }
     let mut modules = std::mem::take(&mut walk.modules);
     reexports::resolve(&mut modules, &imports::Python, &mut |path| {
         let Some((file, shown, init)) = walk.locate(path) else {
@@ -100,7 +156,11 @@ pub(crate) fn extract(paths: &[String], root: &Path, run: &Run) -> Result<Found,
         } else {
             ItemKind::Module
         };
-        module_file(&file, path.to_vec(), &shown, kind, false, None, &mut walk)?;
+        let had = walk.parents.len();
+        let at = module_file(&file, path.to_vec(), &shown, kind, false, None, &mut walk)?;
+        // Those in it are asked for on their own.
+        walk.modules.truncate(at + 1);
+        walk.parents.truncate(had + 1);
         walk.modules.pop()
     });
     if run.cancelled() {
@@ -138,9 +198,23 @@ struct Walk<'a> {
     /// The directories of the top-level packages, with how `paths` writes
     /// them.
     roots: BTreeMap<String, (PathBuf, String)>,
+    native: Native,
 }
 
 impl Walk<'_> {
+    /// The text of the native module at `path`, whose file is `file` (none
+    /// for one that is installed), and those in it.
+    fn describe(&mut self, file: &Path, path: &[String]) -> Result<native::Text, native::Failure> {
+        let dir = match self.roots.get(&path[0]) {
+            Some((dir, _)) => dir.parent().map(Path::to_owned),
+            None => file.parent().map(Path::to_owned),
+        };
+        let dir = dir.filter(|_| !file.as_os_str().is_empty());
+        self.run
+            .progress(&format!("Loading `{}`", path.join(".")), None);
+        self.native.text(path, dir, self.run)
+    }
+
     /// Adds a module, and returns its number.
     fn add(&mut self, module: Module, parent: Option<usize>) -> usize {
         self.modules.push(module);
@@ -203,9 +277,15 @@ impl Walk<'_> {
             return Some((init, shown, true));
         }
         let (stem, within) = rest.split_last()?;
-        let source = module_source(package.parent()?, stem)?;
-        let shown = shown(&dir_of(within), &source)?;
-        Some((source, shown, false))
+        let dir = package.parent()?;
+        let source = module_source(dir, stem).or_else(|| native::file_in(dir, stem));
+        if let Some(source) = source {
+            let shown = shown(&dir_of(within), &source)?;
+            return Some((source, shown, false));
+        }
+        self.native
+            .locate(path)
+            .map(|shown| (PathBuf::new(), shown, false))
     }
 }
 
@@ -307,17 +387,19 @@ fn children(dir: &Path) -> (Option<PathBuf>, Vec<Child>) {
         let Some(stem) = name
             .strip_suffix(".pyi")
             .or_else(|| name.strip_suffix(".py"))
+            .map(str::to_owned)
+            .or_else(|| native::name_of(&entry))
         else {
             continue;
         };
         if stem == "__init__"
             || stem.starts_with('_') && !stem.starts_with("__")
-            || !seen.insert(stem.to_owned())
+            || !seen.insert(stem.clone())
         {
             continue;
         }
-        if let Some(source) = module_source(dir, stem) {
-            out.push(Child::Module(source, stem.to_owned()));
+        if let Some(source) = module_source(dir, &stem).or_else(|| native::file_in(dir, &stem)) {
+            out.push(Child::Module(source, stem));
         }
     }
     (init, out)
@@ -432,48 +514,195 @@ fn module_file(
         walk.run
             .progress("Reading Python files", u8::try_from(percent.min(100)).ok());
     }
-    let found = &mut walk.found;
-    found.files.push(shown.to_owned());
+    let is_installed = file.as_os_str().is_empty();
+    if !is_installed {
+        walk.found.files.push(shown.to_owned());
+    }
+    if is_installed || native::name_of(file).is_some() {
+        return native_module(file, path, shown, documented, parent, walk);
+    }
     let source = match std::fs::read_to_string(file) {
         Ok(text) => text,
         Err(e) => {
-            found
+            let message = format!("cannot read: {e}");
+            walk.found.diagnostics.push(problem(shown, None, message));
+            return None;
+        }
+    };
+    let is_stub = file.extension().is_some_and(|e| e == "pyi");
+    let mut module = match read_module(&source, shown, Place::File, kind, &path, is_stub) {
+        Ok(module) => module,
+        Err((line, message)) => {
+            let message = format!("syntax error: {message}");
+            walk.found
                 .diagnostics
-                .push(problem(shown, None, format!("cannot read: {e}")));
+                .push(problem(shown, Some(line), message));
             return None;
         }
     };
-    let parsed = match ruff_python_parser::parse_module(&source) {
-        Ok(parsed) => parsed,
-        Err(e) => {
-            let line = line_of(&source, e.location);
-            found.diagnostics.push(problem(
-                shown,
-                Some(line),
-                format!("syntax error: {}", e.error),
-            ));
+    if is_stub {
+        with_native(&mut module.item, file, shown, walk);
+    }
+    module.documented = documented;
+    Some(walk.add(module, parent))
+}
+
+/// Reads the native module in `file` (empty for an installed one), and those
+/// in it; as [`module_file`].
+fn native_module(
+    file: &Path,
+    path: Vec<String>,
+    shown: &str,
+    documented: bool,
+    parent: Option<usize>,
+    walk: &mut Walk,
+) -> Option<usize> {
+    let text = match walk.describe(file, &path) {
+        Ok(text) => text,
+        Err(failure) => {
+            if let Some(message) = failure.message(&path.join("."), true) {
+                walk.found.diagnostics.push(problem(shown, None, message));
+            }
             return None;
         }
     };
+    walk.found.looked_for.extend(text.file.clone());
+    let place = match file.as_os_str().is_empty() {
+        true => Place::Nowhere,
+        false => Place::Native,
+    };
+    // Of the files for several Pythons, the one that is loaded.
+    let loaded = text.file.as_deref().and_then(|f| Path::new(f).file_name());
+    let shown = &match (shown.rsplit_once('/'), loaded) {
+        (Some((dir, _)), Some(loaded)) if place == Place::Native => {
+            format!("{dir}/{}", loaded.to_string_lossy())
+        }
+        _ => shown.to_owned(),
+    };
+    let read = read_module(&text.stub, shown, place, ItemKind::Module, &path, true);
+    let mut module = match read {
+        Ok(module) => module,
+        Err((line, message)) => {
+            let message = format!(
+                "the description of `{}` cannot be read, line {line}: {message}",
+                path.join(".")
+            );
+            walk.found.diagnostics.push(problem(shown, None, message));
+            return None;
+        }
+    };
+    module.documented = documented;
+    let at = walk.add(module, parent);
+    for name in text.inner {
+        let mut inner = path.clone();
+        let is_private = visibility(&name) == Visibility::Private;
+        inner.push(name);
+        native_module(
+            file,
+            inner,
+            shown,
+            documented && !is_private,
+            Some(at),
+            walk,
+        );
+    }
+    Some(at)
+}
+
+/// Adds to `item`, of the stub `file`, the docstrings it lacks and its
+/// native module has, if there is one that is as the stub says.
+fn with_native(item: &mut Item, file: &Path, shown: &str, walk: &mut Walk) {
+    let path = item.path.clone();
+    let beside = file
+        .file_stem()
+        .and_then(|stem| native::file_in(file.parent()?, &stem.to_string_lossy()));
+    let source = match beside {
+        Some(beside) => {
+            if let (Some((dir, _)), Some(name)) = (shown.rsplit_once('/'), beside.file_name()) {
+                let shown = format!("{dir}/{}", name.to_string_lossy());
+                walk.found.looked_for.push(shown);
+            }
+            beside
+        }
+        None if walk.native.is_installed(&path) => PathBuf::new(),
+        None => return,
+    };
+    let name = path.join(".");
+    let text = match walk.describe(&source, &path) {
+        Ok(text) => text,
+        Err(failure) => {
+            if let Some(message) = failure.message(&name, false) {
+                walk.found.diagnostics.push(problem(shown, None, message));
+            }
+            return;
+        }
+    };
+    walk.found.looked_for.extend(text.file.clone());
+    let kind = item.kind.clone();
+    let read = read_module(&text.stub, shown, Place::Native, kind, &path, true);
+    let native = match read {
+        Ok(native) => native,
+        Err((line, message)) => {
+            let message =
+                format!("the description of `{name}` cannot be read, line {line}: {message}");
+            walk.found.diagnostics.push(problem(shown, None, message));
+            return;
+        }
+    };
+    let others: Vec<String> = native
+        .imports
+        .iter()
+        .filter_map(|i| i.name.clone())
+        .collect();
+    let differences = compare::differences(item, &native.item, &others);
+    if differences.is_empty() {
+        compare::add_docs(item, &native.item);
+        return;
+    }
+    const SHOWN: usize = 5;
+    let mut listed = differences[..differences.len().min(SHOWN)].join("; ");
+    if differences.len() > SHOWN {
+        listed.push_str(&format!("; and {} more", differences.len() - SHOWN));
+    }
+    walk.found.diagnostics.push(problem(
+        shown,
+        None,
+        format!("the native module `{name}` is not as this stub says, and is left out: {listed}"),
+    ));
+}
+
+/// Reads the module at `path` from its `source`, or says on which line what
+/// is wrong with it.
+fn read_module(
+    source: &str,
+    shown: &str,
+    place: Place,
+    kind: ItemKind,
+    path: &[String],
+    stub: bool,
+) -> Result<Module, (u32, String)> {
+    let parsed = ruff_python_parser::parse_module(source)
+        .map_err(|e| (line_of(source, e.location), e.error.to_string()))?;
     let cx = Cx {
-        source: &source,
+        source,
         file: shown,
+        place,
         names: RefCell::default(),
     };
     let body = &parsed.syntax().body;
     let init = kind == ItemKind::Package;
-    let mut item = Item::new(kind, path.clone());
+    let mut item = Item::new(kind, path.to_vec());
     if init {
         // A package is a module, to Python.
         item.construct = Some("module".to_owned());
     }
     cx.set_docs(&mut item, doc_of(body.first()));
-    item.location = Some(Location {
+    item.location = (place != Place::Nowhere).then(|| Location {
         file: shown.to_owned(),
         line: None,
     });
     let all = All::read(body);
-    item.members = cx.body(body, &path, Scope::Module);
+    item.members = cx.body(body, path, Scope::Module);
     cx.names.borrow().link(&mut item);
     if let Some(all) = &all {
         for member in &mut item.members {
@@ -484,24 +713,35 @@ fn module_file(
     }
     let imports = imports::Reader {
         cx: &cx,
-        path: &path,
+        path,
         init,
-        stub: file.extension().is_some_and(|e| e == "pyi"),
+        stub,
         all: all.as_ref(),
     }
     .read(body);
     let all = all.and_then(|all| all.of_star(&imports));
-    Some(walk.add(
-        Module {
-            item,
-            all,
-            whole: None,
-            documented,
-            imports,
-        },
-        parent,
-    ))
+    Ok(Module {
+        item,
+        all,
+        whole: None,
+        documented: true,
+        imports,
+    })
 }
+
+/// Where the text of a module is from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Place {
+    /// A source file.
+    File,
+    /// What a native module in a file is described as.
+    Native,
+    /// That of an installed one, which has no file in the project.
+    Nowhere,
+}
+
+/// The decorator of a function whose parameters Python does not know.
+const UNKNOWN: &str = "__unknown_signature__";
 
 /// The line (from 1) of `range`'s start.
 fn line_of(source: &str, range: TextRange) -> u32 {
@@ -590,6 +830,7 @@ enum Scope {
 pub(crate) struct Cx<'a> {
     source: &'a str,
     file: &'a str,
+    place: Place,
     names: RefCell<Names>,
 }
 
@@ -646,15 +887,18 @@ impl Cx<'_> {
     fn set_docs(&self, item: &mut Item, doc: Option<&Expr>) {
         item.docs = doc.and_then(string);
         item.docs_map = match (doc, &item.docs) {
-            (Some(doc), Some(text)) => docs_map_of_lines(text, &lines_of(self.source, doc, text)),
+            (Some(doc), Some(text)) if self.place == Place::File => {
+                docs_map_of_lines(text, &lines_of(self.source, doc, text))
+            }
             _ => Vec::new(),
         };
     }
 
     pub(crate) fn location(&self, node: &impl Ranged) -> Option<Location> {
-        Some(Location {
+        let is_source = self.place == Place::File;
+        (self.place != Place::Nowhere).then(|| Location {
             file: self.file.to_owned(),
-            line: Some(line_of(self.source, node.range())),
+            line: is_source.then(|| line_of(self.source, node.range())),
         })
     }
 
@@ -835,7 +1079,10 @@ impl Cx<'_> {
         self.names.borrow_mut().enter(type_params, None);
         item.signature = Some(Signature {
             generics: self.generics(type_params),
-            params: self.params(&f.parameters, receiver),
+            params: match has(UNKNOWN) {
+                true => vec![compare::unknown()],
+                false => self.params(&f.parameters, receiver),
+            },
             returns: f.returns.as_ref().map(|r| self.ty(r)),
             modifiers,
             ..Signature::default()
@@ -844,7 +1091,14 @@ impl Cx<'_> {
         let other: Vec<String> = decorators
             .into_iter()
             .filter(|d| {
-                !["classmethod", "staticmethod", "abstractmethod", "overload"].contains(&d.as_str())
+                ![
+                    "classmethod",
+                    "staticmethod",
+                    "abstractmethod",
+                    "overload",
+                    UNKNOWN,
+                ]
+                .contains(&d.as_str())
             })
             .collect();
         if !other.is_empty() {
@@ -921,7 +1175,11 @@ impl Cx<'_> {
             _ => None,
         });
         if let Some(init) = init {
-            let mut params = self.params(&init.parameters, true);
+            let is_unknown = self.decorators(init).iter().any(|d| d == UNKNOWN);
+            let mut params = match is_unknown {
+                true => vec![compare::unknown()],
+                false => self.params(&init.parameters, true),
+            };
             params.retain(|p| p.kind != ParamKind::Receiver);
             item.signature = Some(Signature {
                 generics: std::mem::take(&mut generics),

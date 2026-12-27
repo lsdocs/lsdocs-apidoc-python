@@ -1,7 +1,7 @@
 //! First-party plugin documenting Python APIs from their source code.
 //!
-//! Reads Python packages and modules statically, with ruff's parser (no
-//! code runs, nothing is imported), and documents them with the API
+//! Reads Python packages and modules statically, with ruff's parser (their
+//! code does not run), and documents them with the API
 //! framework (`lsdocs-apidoc-plugin`): the `py` domain's directives and
 //! roles, which place items in hand-written pages, and references between
 //! them.
@@ -25,6 +25,22 @@
 //!   (`__init__.py`, its modules and subpackages; those whose names start
 //!   with `_` are only read for what others export of them), a `.py` or `.pyi` file a module. A stub (`.pyi`) is read
 //!   instead of the module next to it.
+//! - **Native extension modules** (`.pyd`, `.so`) are loaded, in a process
+//!   of its own, by the Python that `python` names: a command, or the path
+//!   of an interpreter or an environment (`python = ".venv"`). Without the
+//!   setting, it is that of the environment lsdocs (or this plugin's
+//!   executable) is installed in by pip; one on `PATH` is never taken, as
+//!   loading a module runs the project's code, and `python = ""` loads
+//!   none. It has to be Python 3.11 or later, and what loads the module. A
+//!   module with neither a stub nor a `.py` file is documented as Python
+//!   sees it; one with a stub gives it the docstrings it lacks. If a stub
+//!   and its module differ (a function, class or property that is not
+//!   there, other parameters), a warning says how, and only the stub is
+//!   used. An installed module that has no file in the project is an entry
+//!   of its own: `{ module = "pkg._core" }`. Signatures are those Python
+//!   knows, or those the docstring starts with (pybind11, nanobind,
+//!   Cython); a default that is an object is shown by its type:
+//!   `InstanceOf[Style]`.
 //! - **What is documented:** modules, classes (an `Enum` subclass is an
 //!   enum, its assignments variants), functions and methods (async,
 //!   `classmethod`, `staticmethod`), `@overload`s with the signature and
@@ -75,12 +91,15 @@
 //!   `@classmethod` and `@staticmethod` methods are class and static
 //!   methods.
 //!
-//! Settings: `paths` and those of the framework (`private`, `primary`,
+//! Settings: `paths`, `python`, and those of the framework (`private`, `primary`,
 //! `doc_format`, `doc_style`, `groups`, `auto_directive_defaults`).
 
+mod compare;
 mod extract;
 mod imports;
 mod names;
+mod native;
+mod runtime;
 #[cfg(test)]
 mod tests;
 
@@ -98,11 +117,20 @@ pub fn plugin() -> Plugin {
     lsdocs_apidoc_plugin::plugin(Python, env!("CARGO_PKG_VERSION"))
 }
 
-/// The paths of the `paths` setting: each a string, or a table with a
-/// `path` (and the syntax keys, which the framework reads).
-fn paths(options: &Value) -> Result<Vec<String>, String> {
-    const MESSAGE: &str =
-        "`paths` must be a list of paths or `{ path, doc_format, doc_style }` tables";
+/// An entry of the `paths` setting.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Entry {
+    /// A package or a module, by its path.
+    Path(String),
+    /// A module Python knows by this name.
+    Module(String),
+}
+
+/// The entries of the `paths` setting: each a string, or a table with a
+/// `path` (and the syntax keys, which the framework reads) or a `module`.
+fn paths(options: &Value) -> Result<Vec<Entry>, String> {
+    const MESSAGE: &str = "`paths` must be a list of paths or \
+                           `{ path, doc_format, doc_style }` or `{ module }` tables";
     let Some(entries) = options.get("paths") else {
         return Err("the `paths` option is missing".into());
     };
@@ -111,12 +139,16 @@ fn paths(options: &Value) -> Result<Vec<String>, String> {
         .ok_or(MESSAGE)?
         .iter()
         .map(|entry| match entry {
-            Value::String(path) => Ok(path.clone()),
-            Value::Object(table) => table
-                .get("path")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-                .ok_or_else(|| format!("{MESSAGE}: an entry has no `path`")),
+            Value::String(path) => Ok(Entry::Path(path.clone())),
+            Value::Object(table) => {
+                let text = |key: &str| table.get(key).and_then(Value::as_str).map(str::to_owned);
+                match (text("path"), text("module")) {
+                    (Some(path), None) => Ok(Entry::Path(path)),
+                    (None, Some(module)) => Ok(Entry::Module(module)),
+                    (None, None) => Err(format!("{MESSAGE}: an entry has no `path`")),
+                    _ => Err(format!("{MESSAGE}: an entry has a `path` and a `module`")),
+                }
+            }
             _ => Err(MESSAGE.to_owned()),
         })
         .collect()
@@ -141,7 +173,7 @@ impl Language for Python {
 
     fn settings(&self) -> &[(&str, lsdocs_plugin_sdk::config::Kind)] {
         use lsdocs_plugin_sdk::config::Kind;
-        &[("paths", Kind::Array)]
+        &[("paths", Kind::Array), ("python", Kind::String)]
     }
 
     fn doc_format(&self) -> &str {
@@ -153,8 +185,11 @@ impl Language for Python {
     }
 
     fn extract(&self, options: &Value, root: &Path, run: &Run) -> Result<Extracted, String> {
-        let paths = paths(options)?;
-        let found = extract::extract(&paths, root, run)?;
+        let entries = paths(options)?;
+        // Python runs in it, and gets paths of what is in it.
+        let root = &std::path::absolute(root).unwrap_or_else(|_| root.to_owned());
+        let python = runtime::Python::of(options, root)?;
+        let found = extract::extract(&entries, python, root, run)?;
         Ok(Extracted {
             items: found.items,
             files: [found.files, found.looked_for].concat(),
@@ -164,7 +199,7 @@ impl Language for Python {
     }
 
     fn cache_key(&self) -> String {
-        "1".to_owned()
+        format!("2 {}", runtime::Python::key())
     }
 
     fn signature(&self, item: &Item) -> String {

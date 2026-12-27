@@ -18,6 +18,8 @@ command = ["lsdocs-apidoc-python", "run-plugin"]
 ```
 
 It has no commands; `--version` prints the plugin's version and protocol
-version. It needs nothing besides itself at run time.
+version. It needs nothing besides itself at run time, but a Python (3.11 or
+later) to document native extension modules: that of the environment it is
+installed in by pip, or the one its `python` setting names.
 
 Source: https://github.com/lsdocs/lsdocs-apidoc-python. License: Apache-2.0 OR MIT.

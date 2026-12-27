@@ -38,6 +38,8 @@ shows them. `nur ci` runs what CI runs: run it before committing. Tools:
 - MSRV is per crate (`rust-version`); the workspace's is the base.
 - Dependencies are declared in `[workspace.dependencies]` and used with
   `workspace = true`.
+- Python scripts: the standard library only, with types for `mypy`
+  (strict); `nur fmt` and `nur lint` run ruff and mypy on them.
 - Lints: the workspace lints apply to every crate; `missing_docs` is on;
   `unsafe_code` is denied.
 - No panics outside tests: clippy denies `unwrap_used`, `expect_used` and
