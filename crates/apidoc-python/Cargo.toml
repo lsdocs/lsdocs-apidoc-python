@@ -3,8 +3,7 @@ name = "lsdocs-apidoc-python"
 description = "First-party plugin documenting Python APIs from their source code."
 version = "0.1.0"
 edition.workspace = true
-# Above the workspace's: its parser needs it.
-rust-version = "1.98"
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 # The wheel's pyproject.toml (PyPI's lsdocs-apidoc-python) stays out of the crate.

@@ -9,7 +9,6 @@ Standard library only, Python 3.11 and later.
 """
 
 import ast
-import builtins
 import enum
 import importlib
 import inspect
@@ -20,6 +19,8 @@ import re
 import sys
 import textwrap
 import types
+from collections.abc import Mapping
+from typing import Any
 
 # What Python and the binding frameworks put in every class.
 NOT_MEMBERS = {
@@ -71,18 +72,21 @@ NOT_BASES = {"object", "pybind11_object", "nb_object", "instance"}
 SIMPLE = (bool, int, float, complex, str, bytes, type(None))
 GETTERS = (types.GetSetDescriptorType, types.MemberDescriptorType)
 
+# A signature, or `None` for an unknown one, and its docstring.
+Declaration = tuple[str | None, str]
+
 
 class Raw:
     """A default shown as `text`."""
 
-    def __init__(self, text):
+    def __init__(self, text: str) -> None:
         self.text = text
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return self.text
 
 
-def is_expression(text):
+def is_expression(text: str) -> bool:
     try:
         ast.parse(text, mode="eval")
     except (SyntaxError, ValueError, RecursionError, MemoryError):
@@ -90,18 +94,18 @@ def is_expression(text):
     return "\n" not in text
 
 
-def text_of(value):
+def text_of(value: Any) -> str:
     """The docstring `value`, or the empty string for what is none. To be
     done once: of a text it has laid out, it would lose the layout."""
     return inspect.cleandoc(value) if isinstance(value, str) else ""
 
 
-def rest_of(text):
+def rest_of(text: str) -> str:
     """A part of a docstring, laid out as if it were one."""
     return textwrap.dedent(text).strip()
 
 
-def attribute(owner, name, default=None):
+def attribute(owner: Any, name: str, default: Any = None) -> Any:
     """`getattr`, for objects whose attributes may raise anything."""
     try:
         return getattr(owner, name, default)
@@ -112,7 +116,7 @@ def attribute(owner, name, default=None):
 # Signatures: (parameters and returns as text, e.g. `(a, b=1) -> int`).
 
 
-def inspected(function):
+def inspected(function: Any) -> str | None:
     """The signature `inspect` knows, or `None`."""
     try:
         signature = inspect.signature(function)
@@ -132,13 +136,11 @@ def inspected(function):
         return shown
     # Annotations that are no expressions.
     bare = [p.replace(annotation=p.empty) for p in parameters]
-    signature = signature.replace(
-        parameters=bare, return_annotation=inspect.Signature.empty
-    )
+    signature = signature.replace(parameters=bare, return_annotation=inspect.Signature.empty)
     return str(signature) if is_signature(str(signature)) else None
 
 
-def default_of(value):
+def default_of(value: Any) -> str:
     """How a signature shows `value`: a literal, a name, or else its type, as
     what an object says of itself is for debugging (`<Shape at 0x7f...>`)."""
     of = type(value)
@@ -154,8 +156,8 @@ def default_of(value):
             return f"({items},)" if len(value) == 1 else f"({items})"
         return f"[{items}]" if of is list else f"{{{items}}}"
     if of is dict:
-        items = [f"{default_of(k)}: {default_of(v)}" for k, v in value.items()]
-        return f"{{{', '.join(items)}}}"
+        items = ", ".join(f"{default_of(k)}: {default_of(v)}" for k, v in value.items())
+        return f"{{{items}}}"
     if isinstance(value, type) or inspect.isroutine(value):
         name = attribute(value, "__qualname__")
         if isinstance(name, str) and is_expression(name):
@@ -168,15 +170,13 @@ def default_of(value):
     return f"InstanceOf[{name if is_expression(name) else of.__name__}]"
 
 
-def of_text(signature):
+def of_text(signature: str) -> str:
     """`signature` with the defaults that are what an object says of itself
     as [`default_of`] shows them."""
     # `<Color.RED: 1>`.
     signature = re.sub(r"<([\w.]+\.\w+): [^<>]*>", r"\1", signature)
     # `<geo.Shape object at 0x7f...>`.
-    signature = re.sub(
-        r"<(?:\w+\.)*(\w+)(?: object)? at 0x\w+>", r"InstanceOf[\1]", signature
-    )
+    signature = re.sub(r"<(?:\w+\.)*(\w+)(?: object)? at 0x\w+>", r"InstanceOf[\1]", signature)
     # Others: what the parameter takes.
     signature = re.sub(
         r"(: ?(?:\w+(?:\.|::))*(\w+)) ?= ?<[^<>]*>", r"\1 = InstanceOf[\2]", signature
@@ -184,7 +184,7 @@ def of_text(signature):
     return re.sub(r"= ?<[^<>]*>", "= ...", signature)
 
 
-def safe_repr(value):
+def safe_repr(value: Any) -> str:
     try:
         shown = repr(value)
     except Exception:
@@ -192,30 +192,38 @@ def safe_repr(value):
     return shown if is_expression(shown) else "..."
 
 
-def is_signature(text):
+def parsed(signature: str) -> ast.FunctionDef | None:
+    """A function with `signature`, if it is one."""
     try:
-        body = ast.parse(f"def f{text}: ...").body
+        body = ast.parse(f"def f{signature}: ...").body
     except (SyntaxError, ValueError, RecursionError, MemoryError):
-        return False
-    # Not that of `() -> int: Counts`.
-    is_one = len(body) == 1 and isinstance(body[0], ast.FunctionDef)
-    return is_one and isinstance(body[0].body[0], ast.Expr) and "\n" not in text
+        return None
+    if len(body) != 1 or not isinstance(body[0], ast.FunctionDef):
+        return None
+    # The body of `() -> int: Counts` is not the `...` above.
+    return body[0] if isinstance(body[0].body[0], ast.Expr) else None
 
 
-def is_placeholder(signature):
+def is_signature(text: str) -> bool:
+    return "\n" not in text and parsed(text) is not None
+
+
+def is_placeholder(signature: str) -> bool:
     """Whether `signature` says nothing: `(self, /, *args, **kwargs)`."""
     names = re.sub(r"\b(self|cls|type)\b,?|/,?|\s", "", signature)
     return names in ("(*args,**kwargs)", "(*args,**kwargs)->None")
 
 
-def says_types(signature):
-    function = ast.parse(f"def f{signature}: ...").body[0]
+def says_types(signature: str) -> bool:
+    function = parsed(signature)
+    if function is None:
+        return False
     a = function.args
     every = [*a.posonlyargs, *a.args, *a.kwonlyargs, a.vararg, a.kwarg]
     return function.returns is not None or any(p and p.annotation for p in every)
 
 
-def head_of(text, name, is_getter=False):
+def head_of(text: str, name: str, is_getter: bool = False) -> tuple[str, str] | None:
     """The signature `text` starts with, `name(...) -> ...` to the end of its
     line, and what is after it; `None` if there is none. The name may be
     qualified (Cython) or, of a getter, missing (pybind11)."""
@@ -255,7 +263,7 @@ def head_of(text, name, is_getter=False):
     return signature, text[end:].strip("\n")
 
 
-def readable(signature):
+def readable(signature: str) -> str | None:
     """`signature` as Python can read it, or `None`."""
     signature = without_receiver_type(signature)
     if is_signature(signature):
@@ -264,8 +272,7 @@ def readable(signature):
     if is_signature(signature):
         return signature
     # Shapes of arrays: `shape=(*, 3)`, and `ndarray[]`.
-    shape = lambda match: match[0].replace("*", "...")
-    signature = re.sub(r"\bshape=\([^()]*\)", shape, signature)
+    signature = re.sub(r"\bshape=\([^()]*\)", lambda m: m[0].replace("*", "..."), signature)
     signature = re.sub(r"(?<=\w)\[\]", "", signature)
     if is_signature(signature):
         return signature
@@ -280,7 +287,7 @@ def readable(signature):
     return names if is_signature(names) else None
 
 
-def without_receiver_type(signature):
+def without_receiver_type(signature: str) -> str:
     """`(self: geo.Shape, n: int)` as `(self, n: int)`: its class is said by
     where it is."""
     if not signature.startswith("(self:"):
@@ -293,7 +300,7 @@ def without_receiver_type(signature):
     return signature
 
 
-def documented(name, doc, is_getter=False):
+def documented(name: str, doc: str, is_getter: bool = False) -> tuple[list[Declaration], str]:
     """The signatures in docstring `doc` of `name`, as `(signature, text)`
     each, and the text they share. A signature that is no Python is `None`."""
     lines = []
@@ -314,9 +321,7 @@ def documented(name, doc, is_getter=False):
         number = 1
         while rest:
             marker = f"{number}. "
-            following = re.search(
-                rf"\n+(?={number + 1}\. `{{0,2}}{re.escape(name)}\()", rest
-            )
+            following = re.search(rf"\n+(?={number + 1}\. `{{0,2}}{re.escape(name)}\()", rest)
             end = following.start() if following else len(rest)
             part = rest[len(marker) : end].strip("\n")
             first, _, others = part.partition("\n")
@@ -334,7 +339,7 @@ def documented(name, doc, is_getter=False):
     return [(readable(line), "") for line in lines], rest_of(rest)
 
 
-def signatures(name, function, doc):
+def signatures(name: str, function: Any, doc: Any) -> tuple[list[Declaration], str]:
     """`(signature, text)` of each overload, and the text they share."""
     known = inspected(function)
     if known and is_placeholder(known):
@@ -361,29 +366,29 @@ def signatures(name, function, doc):
 class Stub:
     """The text of the stub of one module."""
 
-    def __init__(self, module):
+    def __init__(self, module: types.ModuleType) -> None:
         self.module = module
         self.name = module.__name__
-        self.lines = []
+        self.lines: list[str] = []
         # The first name of each class and function, by identity.
-        self.known = {}
+        self.known: dict[int, str] = {}
         # The names of the classes of the module itself, before those are read.
         self.classes = {
             id(value): name
             for name, value in reversed(list(vars(module).items()))
             if isinstance(value, type) and is_name(name)
         }
-        self.inner = []
+        self.inner: list[tuple[str, types.ModuleType]] = []
 
-    def write(self, depth, line):
+    def write(self, depth: int, line: str) -> None:
         self.lines.append("    " * depth + line)
 
-    def docstring(self, depth, text):
+    def docstring(self, depth: int, text: str) -> None:
         if text:
             # One line: no line of it may end the string, or a line of code.
             self.write(depth, ascii(text))
 
-    def read(self):
+    def read(self) -> str:
         names = list(vars(self.module))
         listed = attribute(self.module, "__all__")
         if not isinstance(listed, (list, tuple)) or not all(
@@ -400,7 +405,7 @@ class Stub:
             self.member(name, value)
         return "\n".join(self.lines) + "\n"
 
-    def member(self, name, value):
+    def member(self, name: str, value: Any) -> None:
         if isinstance(value, types.ModuleType):
             if is_inner(value, self.module):
                 self.inner.append((name, value))
@@ -425,7 +430,7 @@ class Stub:
             return
         self.variable(0, name, value)
 
-    def home(self, name, value):
+    def home(self, name: str, value: Any) -> str | None:
         """The module `value` is of, if it is not this one."""
         home = attribute(value, "__module__")
         own = attribute(value, "__name__", name)
@@ -446,7 +451,7 @@ class Stub:
             return None
         return home
 
-    def variable(self, depth, name, value):
+    def variable(self, depth: int, name: str, value: Any) -> None:
         is_simple = type(value) in SIMPLE
         shown = safe_repr(value) if is_simple else "..."
         of = type(value)
@@ -454,19 +459,15 @@ class Stub:
         end = "" if shown == "..." else f" = {shown}"
         self.write(depth, f"{name}: {kind}{end}")
 
-    def type_name(self, of):
+    def type_name(self, of: Any) -> str:
         name = of.__qualname__
         module = of.__module__
         if module not in ("builtins", self.name):
             name = f"{module}.{name}"
         return name if is_expression(name) else "object"
 
-    def type(self, depth, name, value):
-        bases = [
-            self.type_name(base)
-            for base in value.__bases__
-            if base.__name__ not in NOT_BASES
-        ]
+    def type(self, depth: int, name: str, value: Any) -> None:
+        bases = [self.type_name(base) for base in value.__bases__ if base.__name__ not in NOT_BASES]
         self.write(depth, f"class {name}({', '.join(bases)}):" if bases else f"class {name}:")
         depth += 1
         members = ordered(vars(value))
@@ -482,20 +483,20 @@ class Stub:
         if not shared and self.lines[-1].endswith(":"):
             self.write(depth, "pass")
 
-    def place_of(self, value, here):
+    def place_of(self, value: Any, here: str) -> str | None:
         """The name the class `value` is written with, if not `here`."""
         own = attribute(value, "__qualname__")
         if isinstance(own, str) and "." in own:
-            found = self.module
+            found: Any = self.module
             for part in own.split("."):
                 found = vars(found).get(part) if hasattr(found, "__dict__") else None
             if found is value:
                 return own if own != here else None
         return self.known.get(id(value)) or self.classes.get(id(value))
 
-    def constructor(self, depth, name, value, init, doc):
+    def constructor(self, depth: int, name: str, value: Any, init: Any, doc: Any) -> bool:
         """Writes the docstring of a class and its `__init__`."""
-        found = []
+        found: list[Declaration] = []
         shared = ""
         text = text_of(doc)
         # Python's own for a class of C, which may not even have one.
@@ -506,7 +507,7 @@ class Stub:
             # What is known of the class: `S(a, b)` in its docstring too.
             # One that has no constructor of its own has that of a base.
             is_told = not is_slot or attribute(value, "__text_signature__")
-            is_own = init is not None and is_told or "__new__" in vars(value)
+            is_own = (init is not None and is_told) or "__new__" in vars(value)
             is_own = is_own and not issubclass(value, enum.Enum)
             of_class, common = signatures(name, value if is_own else None, doc)
             if all(signature for signature, _ in of_class):
@@ -521,7 +522,7 @@ class Stub:
             self.define(depth, "__init__", [(None, "")], "", [])
         return bool(text)
 
-    def class_member(self, depth, name, value, owner, is_enum):
+    def class_member(self, depth: int, name: str, value: Any, owner: Any, is_enum: bool) -> None:
         if is_enum and isinstance(attribute(owner, name), owner):
             shown = safe_repr(attribute(attribute(owner, name), "_value_"))
             self.write(depth, f"{name} = {shown}")
@@ -550,20 +551,23 @@ class Stub:
         else:
             self.variable(depth, name, value)
 
-    def property(self, depth, name, value):
+    def property(self, depth: int, name: str, value: Any) -> None:
         getter = attribute(value, "fget")
         text = text_of(attribute(value, "__doc__"))
         returns = None
         for doc in (text, text_of(attribute(getter, "__doc__"))):
             found, _ = documented(name, doc, True)
-            if len(found) != 1 or not found[0][0]:
+            if len(found) != 1:
                 continue
             signature, others = found[0]
+            if signature is None:
+                continue
             if doc is text:
                 text = others
             _, arrow, after = signature.rpartition("->")
             returns = returns or after.strip() if arrow else returns
-        if returns is None and (known := getter and inspected(getter)):
+        known = inspected(getter) if getter and returns is None else None
+        if known:
             _, arrow, after = known.rpartition("->")
             returns = after.strip() if arrow else None
         self.write(depth, "@property")
@@ -571,13 +575,15 @@ class Stub:
         self.docstring(depth + 1, text)
         self.write(depth + 1, "...")
 
-    def function(self, depth, name, value, decorators):
+    def function(self, depth: int, name: str, value: Any, decorators: list[str]) -> None:
         own = attribute(value, "__name__", name)
         own = own if isinstance(own, str) else name
         found, shared = signatures(own, value, attribute(value, "__doc__"))
         self.define(depth, name, found, shared, decorators)
 
-    def define(self, depth, name, found, shared, decorators):
+    def define(
+        self, depth: int, name: str, found: list[Declaration], shared: str, decorators: list[str]
+    ) -> None:
         is_overloaded = len(found) > 1
         for signature, text in found:
             for decorator in decorators:
@@ -597,11 +603,11 @@ class Stub:
             self.write(depth + 1, "...")
 
 
-def with_self(signature):
+def with_self(signature: str | None) -> str | None:
     """`(a)` as `(self, a)`, which has no returns."""
-    if signature is None:
+    function = parsed(signature) if signature else None
+    if function is None:
         return None
-    function = ast.parse(f"def f{signature}: ...").body[0]
     function.returns = None
     receiver = ast.arg("self")
     arguments = function.args
@@ -609,30 +615,28 @@ def with_self(signature):
     return f"({ast.unparse(arguments)})"
 
 
-def ordered(members):
+def ordered(members: Mapping[str, Any]) -> dict[str, Any]:
     """The members of a class in order, its getters by name: PyO3 has them
     in another order each time."""
     names = list(members)
     getters = iter(sorted(n for n in names if isinstance(members[n], GETTERS)))
     return {
         name: members[name]
-        for name in (
-            next(getters) if isinstance(members[n], GETTERS) else n for n in names
-        )
+        for name in (next(getters) if isinstance(members[n], GETTERS) else n for n in names)
     }
 
 
-def is_name(name):
+def is_name(name: Any) -> bool:
     return isinstance(name, str) and name.isidentifier() and not keyword.iskeyword(name)
 
 
-def is_special(name):
+def is_special(name: Any) -> bool:
     return isinstance(name, str) and name.startswith("__")
 
 
-def is_enums(name):
+def is_enums(name: str) -> bool:
     """Whether `name` is what `enum` puts in each of its classes."""
-    return name.startswith("_") and name in vars(enum.Enum) or name in {
+    return (name.startswith("_") and name in vars(enum.Enum)) or name in {
         "_generate_next_value_",
         "_new_member_",
         "_use_args_",
@@ -653,7 +657,7 @@ def is_enums(name):
     }
 
 
-def is_function(value):
+def is_function(value: Any) -> bool:
     """A function, a method, or an object of a framework that is one."""
     if isinstance(value, type) or not callable(value):
         return False
@@ -669,12 +673,12 @@ def is_function(value):
     return isinstance(value, types.FunctionType)
 
 
-def is_property(value):
+def is_property(value: Any) -> bool:
     """The properties of a framework, and cached ones."""
     return type(value).__name__ in ("nb_static_property", "cached_property")
 
 
-def is_inner(value, module):
+def is_inner(value: Any, module: types.ModuleType) -> bool:
     """Whether module `value` was made by `module`, and not imported."""
     name = value.__name__
     is_made = (
@@ -685,7 +689,7 @@ def is_inner(value, module):
     return value is not module and is_made
 
 
-def describe(name):
+def describe(name: str) -> dict[str, Any]:
     module = importlib.import_module(name)
     out = []
     queue = [(name, module)]
@@ -701,7 +705,7 @@ def describe(name):
     return {"modules": out, "file": attribute(module, "__file__")}
 
 
-def answer(request):
+def answer(request: dict[str, str]) -> dict[str, Any]:
     try:
         return describe(request["module"])
     except KeyboardInterrupt:
@@ -711,7 +715,7 @@ def answer(request):
         return {"error": f"{type(error).__name__}: {text}" if text else type(error).__name__}
 
 
-def main():
+def main() -> None:
     # What an extension prints goes to stderr, not among the answers.
     answers = os.fdopen(os.dup(1), "w", encoding="utf-8", newline="\n")
     os.dup2(2, 1)

@@ -1,0 +1,9 @@
+# For the Python scripts (`nur fmt`, `nur lint`).
+# The oldest Python that runs them (README.md, "Native extension modules").
+target-version = "py311"
+line-length = 100
+# Not the code in Markdown.
+include = ["*.py", "*.pyi"]
+
+[lint]
+select = ["B", "C4", "E", "F", "I", "PIE", "RUF", "SIM", "UP", "W"]
