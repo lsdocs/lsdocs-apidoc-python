@@ -13,7 +13,7 @@ fn marked(items: &[Item]) -> Vec<String> {
     let all = items.iter().flat_map(Item::walk);
     all.map(|item| {
         let mut text = Python.signature(item);
-        if let Some([start, end]) = Python.signature_name(item) {
+        for [start, end] in Python.signature_names(item).into_iter().rev() {
             text.insert(end as usize, ']');
             text.insert(start as usize, '[');
         }
@@ -43,6 +43,12 @@ class Circle(Base["Circle"]):
     @property
     def area(self) -> float:
         """G."""
+    @property
+    def property(self) -> int:
+        """K."""
+    @staticmethod
+    def staticmethod(cls) -> None:
+        """L."""
 
 class Color(Enum):
     """H."""
@@ -67,9 +73,33 @@ fn the_own_name_is_marked() {
             "async [move](self, move: \"Circle\") -> \"Circle\"",
             "classmethod [make](cls) -> \"Circle\"",
             "property [area]: float",
+            "property [property]: int",
+            "staticmethod [staticmethod](cls) -> None",
             "class [Color](Enum)",
             "[RED] = 1",
             "[größe](größe_: int) -> int",
+        ]
+    );
+}
+
+#[test]
+fn the_own_name_is_marked_where_scopes_have_it_too() {
+    let files = [
+        (
+            "shapes/__init__.py",
+            "from shapes.shapes import shapes\n__all__ = [\"shapes\"]\n",
+        ),
+        ("shapes/shapes.py", "def shapes(shapes): ...\n"),
+    ];
+    let (items, _, problems) = extract(&files, &["shapes"]);
+    assert!(problems.is_empty(), "{problems:?}");
+    assert_eq!(
+        marked(&items),
+        [
+            "package [shapes]",
+            "from shapes.shapes import [shapes]",
+            "module shapes.[shapes]",
+            "[shapes](shapes)",
         ]
     );
 }
